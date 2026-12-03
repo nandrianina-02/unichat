@@ -23,3 +23,4 @@ apps/android/projet/local.properties
 apps/android/projet/gradle/wrapper/gradle-wrapper.jar
 apps/android/projet/gradlew
 apps/android/projet/gradlew.bat
+apps/android/build.log
