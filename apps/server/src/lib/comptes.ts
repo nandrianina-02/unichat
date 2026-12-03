@@ -1,4 +1,5 @@
 import { INFOS_PAR_DEFAUT, LIMITES } from "@unichat/shared";
+import { enregistrerEmpreinte } from "./decouverte";
 import type { IdentiteGoogle } from "./google";
 import { importerPhotoGoogle } from "./photos";
 import type { LigneUtilisateur } from "./profils";
@@ -61,6 +62,7 @@ export async function trouverOuCreerCompteTelephone(db: D1Database, numero: stri
       )
       .bind(id, INFOS_PAR_DEFAUT, numero, maintenant)
       .run();
+    await enregistrerEmpreinte(db, id, numero);
     return id;
   } catch (erreur) {
     // Deux validations simultanées du même numéro : l'index unique garde un seul compte.

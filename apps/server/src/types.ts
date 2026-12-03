@@ -20,6 +20,8 @@ export interface Bindings {
   MESS_CLE?: string;
   /** Liaison de service vers le Worker Mess (même compte Cloudflare). */
   MESS?: Fetcher;
+  /** Compte de service Firebase (JSON de la console Firebase, secret) : notifications de l'application Finday. */
+  FCM_COMPTE_SERVICE?: string;
   /** Comptes d'administration : identifiants UniChat séparés par des virgules (secret). */
   ADMINS?: string;
 }

@@ -57,6 +57,13 @@
         <li>vos réglages de confidentialité ;</li>
         <li>pour les groupes que vous administrez : leur nom, leur description, leur photo et leur lien d'invitation ;</li>
         <li>la liste des personnes que vous ajoutez à vos contacts, et celle des personnes que vous bloquez ;</li>
+        <li>
+          si vous utilisez l'application <strong>Finday</strong> : pour vous proposer vos contacts présents sur UniChat,
+          Finday n'envoie que les six premiers caractères de l'empreinte chiffrée (SHA-256) de chaque numéro de votre
+          répertoire, jamais les numéros eux-mêmes ; la correspondance exacte se fait sur votre téléphone. Ces fragments ne
+          sont pas conservés. Si votre numéro est trouvable, son empreinte est gardée pour que vos proches vous trouvent de
+          la même façon ;
+        </li>
         <li>vos signalements (voir plus bas).</li>
       </ul>
 
@@ -187,7 +194,8 @@
         service : <strong>Cloudflare</strong> (hébergement, base de données, transmission des messages),
         <strong>Google</strong> (connexion), <strong>Mess</strong> (envoi des codes par SMS, depuis un appareil relié au réseau
         mobile malgache ; le service garde le numéro et l'état du SMS trente jours, le texte du code étant masqué dès l'envoi), le service de notification de votre navigateur (acheminement des notifications
-        chiffrées) et <strong>Karaks Storage</strong> (stockage temporaire des fichiers envoyés,
+        chiffrées), <strong>Google Firebase</strong> (pour l'application Finday seulement : un signal de réveil sans aucun contenu
+        de message) et <strong>Karaks Storage</strong> (stockage temporaire des fichiers envoyés,
         hébergé chez Vercel, les fichiers étant conservés dans un espace Google Drive réservé à ce service et jamais rendus
         publics). Nous pouvons être tenus de communiquer des informations si la loi l'exige.
       </p>

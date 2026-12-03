@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { schemaAbonnementPush } from "@unichat/shared";
+import { schemaAbonnementPush, schemaJetonFcm } from "@unichat/shared";
 import { Refus, refus } from "../lib/erreurs";
 import { clePubliqueVapid, serviceAutorise } from "../lib/push";
 import type { AppEnv, Bindings } from "../types";
@@ -49,6 +49,31 @@ push.delete("/", async (c) => {
   const { endpoint } = await corpsJson(c, schemaAbonnementPush.pick({ endpoint: true }));
   await c.env.DB.prepare("DELETE FROM abonnements_push WHERE endpoint = ?1 AND utilisateur_id = ?2")
     .bind(endpoint, c.get("session").utilisateur_id)
+    .run();
+  return c.body(null, 204);
+});
+
+/**
+ * Jeton Firebase de l'application Finday (un par appareil connecté). Un jeton
+ * repris par une autre session lui revient, comme un abonnement Web Push.
+ */
+push.post("/fcm", async (c) => {
+  const { jeton } = await corpsJson(c, schemaJetonFcm);
+  const session = c.get("session");
+  await limiter(c, `fcm:${session.utilisateur_id}`, 30, 60 * MINUTE);
+  await c.env.DB.prepare(
+    `INSERT INTO jetons_fcm (jeton, session_id, utilisateur_id, cree_le) VALUES (?1, ?2, ?3, ?4)
+     ON CONFLICT (jeton) DO UPDATE SET session_id = excluded.session_id, utilisateur_id = excluded.utilisateur_id, cree_le = excluded.cree_le`,
+  )
+    .bind(jeton, session.id, session.utilisateur_id, c.get("deps").maintenant())
+    .run();
+  return c.json({ ok: true }, 201);
+});
+
+push.delete("/fcm", async (c) => {
+  const { jeton } = await corpsJson(c, schemaJetonFcm);
+  await c.env.DB.prepare("DELETE FROM jetons_fcm WHERE jeton = ?1 AND utilisateur_id = ?2")
+    .bind(jeton, c.get("session").utilisateur_id)
     .run();
   return c.body(null, 204);
 });

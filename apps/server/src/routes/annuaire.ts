@@ -1,5 +1,6 @@
 import { Hono } from "hono";
-import { LIMITES, lireRecherche, schemaAjoutContact, type Visibilite } from "@unichat/shared";
+import { LIMITES, lireRecherche, schemaAjoutContact, schemaDecouverte, type ReponseDecouverte, type Visibilite } from "@unichat/shared";
+import { decouvrir } from "../lib/decouverte";
 import { refus } from "../lib/erreurs";
 import { versOctets } from "../lib/images";
 import { carte, contactsDe, rechercher, visible } from "../lib/profils";
@@ -87,4 +88,20 @@ contacts.delete("/:id", async (c) => {
     .bind(c.get("session").utilisateur_id, c.req.param("id"))
     .run();
   return c.body(null, 204);
+});
+
+/**
+ * Découverte des contacts par Finday : fragments d'empreinte des numéros du
+ * répertoire, jamais les numéros. Limitée pour qu'on ne puisse pas balayer
+ * l'annuaire en essayant tous les fragments.
+ */
+export const decouverte = new Hono<AppEnv>();
+decouverte.use("*", exigerSession);
+
+decouverte.post("/", async (c) => {
+  const lecteur = c.get("session").utilisateur_id;
+  await limiter(c, `decouverte:${lecteur}`, 10, 60 * MINUTE);
+  await limiter(c, `decouverte-ip:${ip(c)}`, 30, 60 * MINUTE);
+  const { prefixes } = await corpsJson(c, schemaDecouverte);
+  return c.json<ReponseDecouverte>({ trouves: await decouvrir(c.env.DB, [...new Set(prefixes)], lecteur) });
 });

@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { secureHeaders } from "hono/secure-headers";
 import { Refus } from "./lib/erreurs";
-import { contacts, personnes, recherche } from "./routes/annuaire";
+import { contacts, decouverte, personnes, recherche } from "./routes/annuaire";
 import { admin } from "./routes/admin";
 import { apercu } from "./routes/apercu";
 import { appareils } from "./routes/appareils";
@@ -44,6 +44,7 @@ export function creerApp(remplacements: Partial<Dependances> = {}) {
   app.route("/api/recherche", recherche);
   app.route("/api/personnes", personnes);
   app.route("/api/contacts", contacts);
+  app.route("/api/decouverte", decouverte);
   app.route("/api/groupes", groupes);
   app.route("/api/medias", medias);
   app.route("/api/blocages", blocages);

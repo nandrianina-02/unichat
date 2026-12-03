@@ -1,4 +1,5 @@
 import { afficherTelephone } from "@unichat/shared";
+import { enregistrerEmpreinte } from "./decouverte";
 import type { Bindings } from "../types";
 import { compteTelephone } from "./profils";
 import { Refus, refus } from "./erreurs";
@@ -105,6 +106,9 @@ export async function confirmerVerification(
     env.DB.prepare("UPDATE utilisateurs SET telephone = ?1 WHERE id = ?2").bind(v.numero, utilisateurId),
     env.DB.prepare("DELETE FROM verifications_telephone WHERE utilisateur_id = ?1").bind(utilisateurId),
   ]);
+  // Découverte par Finday : l'ancien porteur perd l'empreinte, le nouveau la reçoit.
+  await env.DB.prepare("DELETE FROM empreintes_telephone WHERE numero = ?1 AND utilisateur_id <> ?2").bind(v.numero, utilisateurId).run();
+  await enregistrerEmpreinte(env.DB, utilisateurId, v.numero);
   return v.numero;
 }
 
@@ -174,6 +178,7 @@ export async function retirerTelephone(db: D1Database, utilisateurId: string): P
   const [retrait] = await db.batch([
     db.prepare("UPDATE utilisateurs SET telephone = NULL WHERE id = ?1 AND telephone IS NOT NULL").bind(utilisateurId),
     db.prepare("DELETE FROM verifications_telephone WHERE utilisateur_id = ?1").bind(utilisateurId),
+    db.prepare("DELETE FROM empreintes_telephone WHERE utilisateur_id = ?1").bind(utilisateurId),
   ]);
   return (retrait?.meta.changes ?? 0) > 0;
 }

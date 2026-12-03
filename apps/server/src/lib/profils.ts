@@ -66,14 +66,14 @@ export function visible(reglage: Visibilite, estSoi: boolean, lecteurEstSonConta
 }
 
 // Colonnes calculées pour un lecteur donné (?1) : la relation dans les deux sens.
-const SELECTION_CARTE = `
+export const SELECTION_CARTE = `
   u.id, u.nom, u.pseudo, u.infos, u.photo_version, u.visibilite_photo, u.visibilite_infos,
   EXISTS (SELECT 1 FROM contacts c WHERE c.proprietaire_id = u.id AND c.contact_id = ?1) AS lecteur_est_son_contact,
   EXISTS (SELECT 1 FROM contacts c WHERE c.proprietaire_id = ?1 AND c.contact_id = u.id) AS est_contact,
   EXISTS (SELECT 1 FROM blocages b WHERE b.bloqueur_id = ?1 AND b.bloque_id = u.id) AS bloque,
   EXISTS (SELECT 1 FROM blocages b WHERE b.bloqueur_id = u.id AND b.bloque_id = ?1) AS lecteur_bloque`;
 
-interface LigneCarte {
+export interface LigneCarte {
   id: string;
   nom: string;
   pseudo: string | null;
@@ -87,7 +87,7 @@ interface LigneCarte {
   lecteur_bloque: number;
 }
 
-function versCarte(l: LigneCarte, lecteurId: string): CarteProfil {
+export function versCarte(l: LigneCarte, lecteurId: string): CarteProfil {
   const estSoi = l.id === lecteurId;
   const relation = l.lecteur_est_son_contact === 1;
   // Bloqué par la personne : on la voit comme si elle avait choisi « Personne »,

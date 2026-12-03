@@ -1,4 +1,5 @@
 import { APPAREIL_INACTIF } from "@unichat/shared";
+import { synchroniserEmpreintes } from "./decouverte";
 import type { Bindings } from "../types";
 import { abandonnerEnvoi, supprimerFichier, type ConfigKaraks } from "./karaks";
 
@@ -34,6 +35,8 @@ export async function nettoyer(env: Bindings, maintenant: number, recuperer: typ
     db.prepare("DELETE FROM appareils_cles WHERE vu_le < ?1").bind(maintenant - APPAREIL_INACTIF),
   ]);
   await nettoyerMedias(env, maintenant, recuperer);
+  // Empreintes des numéros pour la découverte par Finday : rattrapage par petits lots.
+  await synchroniserEmpreintes(db, 20);
 }
 
 /** Fichiers expirés (30 jours, message supprimé, compte supprimé) et envois jamais terminés. */

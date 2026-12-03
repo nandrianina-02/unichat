@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { envoyerFcm, lireCompteService } from "../lib/fcm";
 import {
   FERMETURE_SESSION,
   LIMITES_GROUPE,
@@ -501,12 +502,15 @@ export class Boite extends DurableObject<Bindings> {
     message: { conversation: string; de: string; mentions?: string[]; resume: string; enveloppe?: EnveloppeChiffree },
   ): Promise<void> {
     const cles = vapid(this.env);
-    if (!cles) return;
     const maintenant = Date.now();
     const sourdine = this.sql
       .exec<{ valeur: string }>("SELECT valeur FROM etat WHERE cle = ?", `muet:${message.conversation}`)
       .toArray()[0];
     if (sourdine && Number(sourdine.valeur) > maintenant && !message.mentions?.includes(moi)) return;
+
+    // Appareils Finday : un message de réveil sans contenu, par Firebase.
+    await this.reveillerFinday(moi, message.conversation, maintenant).catch(() => undefined);
+    if (!cles) return;
 
     // Chaque abonnement appartient à une session, donc à un appareil : il reçoit sa propre clé.
     const { results: abonnements } = await this.env.DB.prepare(
@@ -536,6 +540,27 @@ export class Boite extends DurableObject<Bindings> {
         const statut = await pousser((entree, init) => fetch(entree, init), a, joindreChiffre(notification, message.enveloppe, a.numero), cles, maintenant);
         // Abonnement disparu (application désinstallée, permission retirée) : on l'oublie.
         if (statut === 404 || statut === 410) await this.env.DB.prepare("DELETE FROM abonnements_push WHERE endpoint = ?1").bind(a.endpoint).run();
+      }),
+    );
+  }
+
+  /**
+   * Réveil des appareils Finday de ce compte (sessions valables). Rien n'est
+   * envoyé tant que le secret FCM_COMPTE_SERVICE n'est pas posé.
+   */
+  private async reveillerFinday(moi: string, conversation: string, maintenant: number): Promise<void> {
+    const compte = lireCompteService(this.env.FCM_COMPTE_SERVICE);
+    if (!compte) return;
+    const { results: jetons } = await this.env.DB.prepare(
+      `SELECT j.jeton FROM jetons_fcm j JOIN sessions s ON s.id = j.session_id
+       WHERE j.utilisateur_id = ?1 AND s.revoquee_le IS NULL AND s.expire_le > ?2 LIMIT 10`,
+    )
+      .bind(moi, maintenant)
+      .all<{ jeton: string }>();
+    await Promise.allSettled(
+      jetons.map(async ({ jeton }) => {
+        const { jetonMort } = await envoyerFcm(compte, jeton, { type: "message", conversation }, (e, i) => fetch(e, i), maintenant);
+        if (jetonMort) await this.env.DB.prepare("DELETE FROM jetons_fcm WHERE jeton = ?1").bind(jeton).run();
       }),
     );
   }
