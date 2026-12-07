@@ -105,9 +105,10 @@ decouverte.post("/", async (c) => {
   // et retrouvent, empreinte par empreinte, les numéros de tous les comptes trouvables.
   await limiter(c, `decouverte-jour:${lecteur}`, 60, 24 * 60 * MINUTE);
   const verifie = await c.env.DB.prepare("SELECT telephone FROM utilisateurs WHERE id = ?1").bind(lecteur).first<{ telephone: string | null }>();
-  // Un compte sans numéro vérifié n'a pas de répertoire téléphonique à comparer :
-  // il ne servirait qu'à multiplier les comptes d'énumération (un compte Google se crée vite).
-  if (!verifie?.telephone) throw refus.interdit("Ajoutez et vérifiez votre numéro pour retrouver vos contacts.");
+  // Un compte sans numéro (Google, téléphone sans carte SIM) retrouve aussi ses contacts,
+  // mais sous un plafond plus bas : un compte Google se crée vite, et multiplier les
+  // comptes est le moyen d'énumérer les numéros. Avec numéro, il faut une SIM par compte.
+  if (!verifie?.telephone) await limiter(c, `decouverte-jour-sans-numero:${lecteur}`, 12, 24 * 60 * MINUTE);
   await limiter(c, `decouverte-ip:${ip(c)}`, 30, 60 * MINUTE);
   const { prefixes } = await corpsJson(c, schemaDecouverte);
   return c.json<ReponseDecouverte>({ trouves: await decouvrir(c.env.DB, [...new Set(prefixes)], lecteur) });
