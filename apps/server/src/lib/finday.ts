@@ -1,4 +1,7 @@
 import {
+  ALERTE_ECRITURES_JOUR_FINDAY,
+  ALERTE_STOCKAGE_FINDAY,
+  BUDGET_OCTETS_FINDAY,
   DUREE_COMMANDE_FINDAY,
   QUOTA_BLOCS_FINDAY,
   QUOTA_OCTETS_FINDAY,
@@ -9,6 +12,7 @@ import {
   type CommandeFinday,
   type ConfigFinday,
   type EtatCommandeFinday,
+  type GrosCompteFinday,
   type MetaBlocFinday,
   type NouvelleAnnonceFinday,
   type ReglagesFinday,
@@ -392,14 +396,35 @@ export async function tableauFinday(db: D1Database, maintenant: number): Promise
     .all<{ etat: EtatCommandeFinday; n: number }>();
   const commandes7j: Record<EtatCommandeFinday, number> = { attente: 0, faite: 0, echec: 0, expiree: 0 };
   for (const c of commandes) if (c.etat in commandes7j) commandes7j[c.etat] = c.n;
+  const octets = resume?.octets ?? 0;
+  const { results: gros } = await db
+    .prepare(
+      `SELECT b.utilisateur_id AS id, COALESCE(u.nom, '') AS nom, SUM(b.taille) AS octets, COUNT(*) AS blocs
+       FROM finday_blocs b LEFT JOIN utilisateurs u ON u.id = b.utilisateur_id
+       GROUP BY b.utilisateur_id ORDER BY octets DESC LIMIT 5`,
+    )
+    .all<GrosCompteFinday>();
+  // Un bloc n'est réécrit que si son contenu change : le nombre de blocs touchés en 24 h est l'estimation
+  // des écritures de Finday (les commandes et rapports d'appareil s'y ajoutent, en nombre négligeable).
+  const recents = await db.prepare("SELECT COUNT(*) AS n FROM finday_blocs WHERE maj_le > ?1").bind(maintenant - JOUR).first<{ n: number }>();
+  const ecritures24h = recents?.n ?? 0;
+  const partStockage = octets / BUDGET_OCTETS_FINDAY;
   return {
     appareilsActifs: resume?.appareils ?? 0,
     comptes: resume?.comptes ?? 0,
     versions,
     comptesSyncWeb: resume?.comptes_sync ?? 0,
     blocs: resume?.blocs ?? 0,
-    octets: resume?.octets ?? 0,
+    octets,
     commandes7j,
+    quotas: {
+      budgetOctets: BUDGET_OCTETS_FINDAY,
+      partStockage,
+      grosComptes: gros,
+      ecritures24h,
+      alerteStockage: partStockage > ALERTE_STOCKAGE_FINDAY,
+      alerteEcritures: ecritures24h > ALERTE_ECRITURES_JOUR_FINDAY,
+    },
   };
 }
 

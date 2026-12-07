@@ -1,6 +1,6 @@
-import { schemaNouvelleAnnonceFinday, type AnnonceFindayAdmin, type ConfigFinday, type NouvelleAnnonceFinday, type TableauFinday, type VersionsFinday } from "@unichat/shared";
+import { ALERTE_ECRITURES_JOUR_FINDAY, schemaNouvelleAnnonceFinday, type AnnonceFindayAdmin, type ConfigFinday, type NouvelleAnnonceFinday, type TableauFinday, type VersionsFinday } from "@unichat/shared";
 import clsx from "clsx";
-import { Bell, Link2, LoaderCircle, Megaphone, Send, Smartphone, Trash2, UsersRound } from "lucide-react";
+import { Bell, Database, Link2, LoaderCircle, Megaphone, Send, Smartphone, Trash2, TriangleAlert, UsersRound } from "lucide-react";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { Case } from "../../composants/Case";
 import { Interrupteur } from "../../composants/Interrupteur";
@@ -108,9 +108,11 @@ function Chiffres({ t }: { t: TableauFinday }) {
     },
   ];
   const plusGrand = Math.max(1, ...t.versions.map((v) => v.nombre));
+  const q = t.quotas;
 
   return (
     <div className="space-y-8">
+      <Quotas q={q} octets={t.octets} />
       <div className="grid grid-cols-2 border-t border-l border-bordure md:grid-cols-5">
         {tuiles.map((tuile) => (
           <div key={tuile.libelle} className="border-r border-b border-bordure px-4 py-4">
@@ -141,6 +143,64 @@ function Chiffres({ t }: { t: TableauFinday }) {
           </ul>
         )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * Surveille la part de l'offre gratuite D1 que prend Finday (5 Go et 100 000
+ * écritures par jour pour tout le service). Les écritures sont une estimation :
+ * le nombre de blocs mis à jour dans les dernières 24 h.
+ */
+function Quotas({ q, octets }: { q: TableauFinday["quotas"]; octets: number }) {
+  const pourcent = Math.round(q.partStockage * 100);
+  const alerte = q.alerteStockage || q.alerteEcritures;
+  return (
+    <div className="animate-rise max-w-3xl">
+      <p className="flex items-center gap-2 text-[14px] text-texte">
+        <Database size={16} className="text-texte-2" aria-hidden="true" /> Quotas de l'offre gratuite
+        {alerte && (
+          <Pastille ton="danger">
+            <TriangleAlert size={12} className="mr-1 inline" aria-hidden="true" />
+            Seuil dépassé
+          </Pastille>
+        )}
+      </p>
+      <div className="mt-3 grid gap-6 md:grid-cols-2">
+        <div role={q.alerteStockage ? "alert" : undefined}>
+          <p className="flex items-baseline justify-between text-[13px] text-texte-2">
+            <span>Stockage</span>
+            <span className={clsx("tabular-nums", q.alerteStockage && "text-danger")}>
+              {tailleFichier(octets)} sur {tailleFichier(q.budgetOctets)} ({pourcent} %)
+            </span>
+          </p>
+          <span className="mt-1.5 block h-2 overflow-hidden rounded-full bg-primaire-doux" aria-hidden="true">
+            <span className={clsx("block h-full rounded-full", q.alerteStockage ? "bg-danger" : "bg-primaire")} style={{ width: `${Math.min(Math.max(pourcent, octets > 0 ? 1 : 0), 100)}%` }} />
+          </span>
+          <p className="mt-1 text-[12px] text-texte-3">Budget réservé à Finday sur les 5 Go de D1. Alerte au-delà de 80 %.</p>
+        </div>
+        <div role={q.alerteEcritures ? "alert" : undefined}>
+          <p className="flex items-baseline justify-between text-[13px] text-texte-2">
+            <span>Écritures estimées, 24 h</span>
+            <span className={clsx("tabular-nums", q.alerteEcritures && "text-danger")}>{nombre(q.ecritures24h)} sur 100 000 par jour</span>
+          </p>
+          <p className="mt-1.5 text-[12px] text-texte-3">Blocs mis à jour dans la dernière journée, pour tout le service. Alerte au-delà de {nombre(ALERTE_ECRITURES_JOUR_FINDAY)}.</p>
+        </div>
+      </div>
+      {q.grosComptes.length > 0 && (
+        <div className="mt-5">
+          <p className="text-[13px] text-texte-2">Comptes qui occupent le plus de place</p>
+          <ul className="mt-1.5 border-t border-bordure">
+            {q.grosComptes.map((g) => (
+              <li key={g.id} className="flex items-center gap-4 border-b border-bordure py-2 text-[14px]">
+                <span className="min-w-0 flex-1 truncate text-texte">{g.nom || "Compte sans nom"}</span>
+                <span className="shrink-0 text-texte-2 tabular-nums">{nombre(g.blocs)} blocs</span>
+                <span className="w-24 shrink-0 text-right text-texte tabular-nums">{tailleFichier(g.octets)}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }

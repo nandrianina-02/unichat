@@ -9,20 +9,29 @@ import {
   PhoneMissed,
   PhoneOff,
   PhoneOutgoing,
+  RefreshCw,
   Search,
+  SendHorizontal,
   Smartphone,
+  SquarePen,
   TriangleAlert,
   User,
   UsersRound,
   X,
   type LucideIcon,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import { Anime, Apparition } from "../composants/Apparition";
 import { BoutonIcone } from "../composants/BoutonIcone";
 import { RelierCetAppareil } from "../composants/Liaison";
 import { dateListe, dureeCourte, heureCourte, jourMessage } from "../lib/format";
 import {
+  SYNC_ANCIENNE,
+  adresseDestinataire,
+  chercherContacts,
+  ilYa,
+  nouvelleConversation,
+  formaterAdresse,
   nomAdresse,
   nomConversation,
   libelleMois,
@@ -50,6 +59,7 @@ type Onglet = "messages" | "appels";
 export function ListeFinday({ finday, selection, onOuvrir, onDiscussions }: Props) {
   const [onglet, setOnglet] = useState<Onglet>("messages");
   const [recherche, setRecherche] = useState("");
+  const [nouveau, setNouveau] = useState(false);
 
   return (
     <div className="flex h-full flex-col">
@@ -61,8 +71,19 @@ export function ListeFinday({ finday, selection, onOuvrir, onDiscussions }: Prop
         <Smartphone size={20} className="mr-2 text-texte-2" aria-hidden="true" />
       </header>
 
-      {finday.statut === "pret" ? (
+      {finday.statut === "pret" && nouveau ? (
+        <NouveauSms
+          finday={finday}
+          onAnnuler={() => setNouveau(false)}
+          onOuvrir={(c) => {
+            setNouveau(false);
+            setOnglet("messages");
+            onOuvrir(c);
+          }}
+        />
+      ) : finday.statut === "pret" ? (
         <>
+          <EtatTelephone finday={finday} />
           <div className="px-3 pb-2">
             <label className="flex h-10 items-center gap-3 rounded-lg bg-champ px-3 focus-within:ring-2 focus-within:ring-primaire/40">
               <Search size={18} className="shrink-0 text-texte-2" />
@@ -101,6 +122,15 @@ export function ListeFinday({ finday, selection, onOuvrir, onDiscussions }: Prop
               </button>
             ))}
           </div>
+          {onglet === "messages" && (
+            <button
+              type="button"
+              onClick={() => setNouveau(true)}
+              className="mx-3 mb-2 flex items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[15px] text-primaire-texte transition-colors hover:bg-survol"
+            >
+              <SquarePen size={18} aria-hidden="true" /> Nouveau SMS
+            </button>
+          )}
           <Apparition>
             {finday.config && !finday.config.syncWeb && (
               <Anime effet="fondu" role="status" className="mx-3 mb-2 flex items-start gap-3 rounded-lg bg-entete px-4 py-3 text-sm">
@@ -126,6 +156,112 @@ export function ListeFinday({ finday, selection, onOuvrir, onDiscussions }: Prop
           <EtatSansDonnees statut={finday.statut} />
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * Date de la dernière synchronisation du téléphone, d'après les blocs déjà
+ * disponibles. Le serveur ne sait pas si le téléphone est allumé : un blocage
+ * se voit seulement à l'ancienneté de ce qu'il a déposé.
+ */
+function EtatTelephone({ finday }: { finday: Pret }) {
+  const { depot } = finday;
+  const sync = useDonneesFinday(() => depot.derniereSynchronisation(), "derniere-sync", 60_000);
+  if (sync.donnees === null) return null;
+  const ecart = Date.now() - sync.donnees;
+  if (ecart > SYNC_ANCIENNE) {
+    return (
+      <p role="status" className="animate-fade mx-3 mb-2 flex items-start gap-3 rounded-lg bg-danger-doux px-4 py-3 text-[13px] leading-snug text-danger">
+        <TriangleAlert size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
+        Le téléphone ne s'est pas synchronisé depuis {ilYa(ecart).replace("il y a ", "")} : vérifiez qu'il est allumé et connecté.
+      </p>
+    );
+  }
+  return (
+    <p className="animate-fade flex items-center gap-2 px-5 pb-2 text-[12.5px] text-texte-2">
+      <RefreshCw size={13} className="shrink-0" aria-hidden="true" /> Dernière synchronisation : {ilYa(ecart)}
+    </p>
+  );
+}
+
+/**
+ * Saisie du destinataire d'un nouveau SMS : un numéro, ou un nom parmi les
+ * contacts synchronisés. Si la conversation existe déjà, on ouvre celle-là
+ * plutôt qu'un brouillon qui doublonnerait l'index.
+ */
+function NouveauSms({ finday, onAnnuler, onOuvrir }: { finday: Pret; onAnnuler: () => void; onOuvrir: (c: ConversationSms) => void }) {
+  const { depot } = finday;
+  const contacts = useDonneesFinday(() => depot.contacts(), "contacts", 120_000);
+  const conversations = useDonneesFinday(() => depot.conversations(), "conversations");
+  const [saisie, setSaisie] = useState("");
+  const [erreur, setErreur] = useState<string | null>(null);
+  const noms: Noms = contacts.donnees ?? AUCUN_NOM;
+  const propositions = useMemo(() => chercherContacts(noms, saisie), [noms, saisie]);
+
+  function choisir(adresse: string) {
+    const existante = conversations.donnees?.find((c) => c.a.length === 1 && c.a[0] === adresse);
+    onOuvrir(existante ?? nouvelleConversation(adresse));
+  }
+
+  function valider(e?: FormEvent) {
+    e?.preventDefault();
+    const r = adresseDestinataire(saisie);
+    if ("erreur" in r) setErreur(r.erreur);
+    else choisir(r.adresse);
+  }
+
+  return (
+    <div className="animate-rise flex min-h-0 flex-1 flex-col">
+      <div className="flex items-center gap-1 px-2 pb-2 md:px-4">
+        <BoutonIcone libelle="Annuler le nouveau SMS" onClick={onAnnuler}>
+          <ArrowLeft size={22} />
+        </BoutonIcone>
+        <h2 className="pl-1 text-[17px] text-texte">Nouveau SMS</h2>
+      </div>
+      <form onSubmit={valider} className="px-3 pb-2">
+        <label className="flex h-11 items-center gap-3 rounded-lg bg-champ px-3 focus-within:ring-2 focus-within:ring-primaire/40">
+          <span className="text-sm text-texte-2">À</span>
+          <input
+            autoFocus
+            value={saisie}
+            onChange={(e) => {
+              setSaisie(e.target.value);
+              setErreur(null);
+            }}
+            inputMode="tel"
+            placeholder="Numéro ou nom d'un contact"
+            aria-label="Destinataire"
+            aria-invalid={erreur !== null}
+            className="min-w-0 flex-1 bg-transparent text-[15px] text-texte outline-none placeholder:text-texte-2"
+          />
+          <button type="submit" aria-label="Écrire à ce numéro" title="Écrire à ce numéro" className="text-primaire-texte hover:text-texte">
+            <SendHorizontal size={20} />
+          </button>
+        </label>
+        {erreur && (
+          <p role="alert" className="animate-fade mt-2 text-[13px] text-danger">
+            {erreur}
+          </p>
+        )}
+      </form>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {propositions.map((p, i) => (
+          <button
+            key={p.adresse}
+            type="button"
+            onClick={() => choisir(p.adresse)}
+            className={clsx("flex w-full items-center gap-3.5 px-3 py-2.5 text-left transition-colors hover:bg-survol md:px-4", `animate-fade stagger-${i + 1}`)}
+          >
+            <Pastille groupe={false} taille={40} />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[15.5px] text-texte">{p.nom}</span>
+              <span className="block truncate text-[13px] text-texte-2">{formaterAdresse(p.adresse)}</span>
+            </span>
+          </button>
+        ))}
+        {saisie.trim() && propositions.length === 0 && <p className="animate-fade px-5 py-4 text-sm text-texte-2">Aucun contact correspondant : validez pour écrire à ce numéro.</p>}
+      </div>
     </div>
   );
 }

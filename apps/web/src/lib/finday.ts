@@ -136,7 +136,58 @@ export function formaterAdresse(adresse: string): string {
   return m ? `+261 ${m[1]} ${m[2]} ${m[3]} ${m[4]}` : adresse;
 }
 
+/**
+ * Adresse d'un nouveau destinataire, au format du contrat (§3), ou la raison du
+ * refus. Un expéditeur alphanumérique ne reçoit pas de SMS et un numéro trop
+ * court ou mal formé n'est pas composable : le téléphone échouerait sans le dire.
+ */
+export function adresseDestinataire(saisie: string): { adresse: string } | { erreur: string } {
+  const brut = saisie.trim();
+  if (!brut) return { erreur: "Saisissez un numéro ou choisissez un contact." };
+  if (/[A-Za-z]/.test(brut)) return { erreur: "Un nom d'expéditeur ne peut pas recevoir de SMS : saisissez un numéro." };
+  const adresse = normaliser(brut);
+  if (adresse.startsWith("+261") && !/^\+2613\d{8}$/.test(adresse)) {
+    return { erreur: "Numéro mobile malgache invalide : +261 3X XX XXX XX." };
+  }
+  if (!/^\+?\d{6,15}$/.test(adresse)) return { erreur: "Ce numéro n'est pas valide." };
+  return { adresse };
+}
+
+/** « il y a 5 min », « il y a 3 h », « il y a 2 jours » : durée écoulée depuis une date. */
+export function ilYa(duree: number): string {
+  const minutes = Math.floor(duree / 60_000);
+  if (minutes < 1) return "il y a moins d'une minute";
+  if (minutes < 60) return `il y a ${minutes} min`;
+  const heures = Math.floor(minutes / 60);
+  if (heures < 48) return `il y a ${heures} h`;
+  return `il y a ${Math.floor(heures / 24)} jours`;
+}
+
+/** Au-delà, un téléphone qui ne se synchronise plus est probablement éteint ou hors réseau. */
+export const SYNC_ANCIENNE = 24 * 60 * 60 * 1000;
+
+/** Brouillon d'une conversation pas encore connue de l'index : l'identifiant définitif vient du téléphone (§3). */
+export const PREFIXE_NOUVELLE = "nouveau:";
+export const nouvelleConversation = (adresse: string): ConversationSms => ({ c: PREFIXE_NOUVELLE + adresse, a: [adresse], d: Date.now(), p: "", n: 0 });
+export const estNouvelleConversation = (c: ConversationSms) => c.c.startsWith(PREFIXE_NOUVELLE);
+
 export type Noms = ReadonlyMap<string, string>;
+
+/** Contacts dont le nom ou le numéro contient la saisie, pour proposer un destinataire. */
+export function chercherContacts(noms: Noms, saisie: string, limite = 6): { adresse: string; nom: string }[] {
+  const sansAccent = (t: string) => t.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+  const texte = sansAccent(saisie.trim());
+  const chiffres = saisie.replace(/[\s().+-]/g, "");
+  if (!texte) return [];
+  const trouves: { adresse: string; nom: string }[] = [];
+  for (const [adresse, nom] of noms) {
+    if (sansAccent(nom).includes(texte) || (chiffres.length >= 3 && /^\d+$/.test(chiffres) && adresse.replace(/\D/g, "").includes(chiffres))) {
+      trouves.push({ adresse, nom });
+      if (trouves.length >= limite) break;
+    }
+  }
+  return trouves;
+}
 
 /** Nom du contact si le téléphone le connaît, numéro mis en forme sinon. */
 export const nomAdresse = (adresse: string, noms: Noms) => noms.get(normaliser(adresse)) ?? formaterAdresse(adresse);
@@ -264,6 +315,12 @@ export class DepotFinday {
     return blocs.flatMap((b) => b?.appels ?? []).sort((a, b) => b.d - a.d);
   }
 
+  /** Date de la synchronisation la plus récente (tous types de blocs), ou null si le téléphone n'a rien envoyé. */
+  async derniereSynchronisation(): Promise<number | null> {
+    const { blocs } = await api.finday.blocs(undefined, 0);
+    return blocs.reduce<number | null>((max, b) => (max === null || b.majLe > max ? b.majLe : max), null);
+  }
+
   /** Confie un SMS au téléphone : la commande part chiffrée, c'est lui qui l'envoie avec sa SIM. */
   async envoyer(adresses: string[], texte: string): Promise<{ id: string; creeLe: number }> {
     const id = crypto.randomUUID();
@@ -279,6 +336,8 @@ export class DepotFinday {
 export type ResultatCommande = "attente" | "faite" | "echec" | "expiree" | "injoignable";
 
 export const INTERVALLE_SUIVI = 3000;
+/** Au bout de ce délai en attente, on prévient que le téléphone tarde, avant de le dire injoignable. */
+export const DELAI_LENT = 30 * 1000;
 /** Passé ce délai sans réponse du téléphone, on le dit injoignable. */
 export const DELAI_SUIVI = 2 * 60 * 1000;
 

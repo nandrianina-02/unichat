@@ -354,7 +354,12 @@ export function Application() {
         <Apparition>
           {principal.type === "finday" && finday.statut === "pret" && (
             <VuePrincipale key={principal.conversation.c}>
-              <FilFinday finday={finday} conversation={principal.conversation} onFermer={() => setPrincipal(ACCUEIL)} />
+              <FilFinday
+                finday={finday}
+                conversation={principal.conversation}
+                onFermer={() => setPrincipal(ACCUEIL)}
+                onBasculer={(conversation) => setPrincipal({ type: "finday", conversation })}
+              />
             </VuePrincipale>
           )}
         </Apparition>

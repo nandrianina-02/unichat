@@ -1,9 +1,11 @@
 import clsx from "clsx";
-import { ArrowLeft, CircleCheck, Clock, Lock, LoaderCircle, Paperclip, SendHorizontal, TriangleAlert, WifiOff } from "lucide-react";
+import { ArrowLeft, CircleCheck, Clock, Hourglass, Lock, LoaderCircle, Paperclip, SendHorizontal, TriangleAlert, WifiOff } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BoutonIcone } from "../composants/BoutonIcone";
 import { TexteMessage } from "../composants/TexteMessage";
 import {
+  DELAI_LENT,
+  estNouvelleConversation,
   estSyncCoupee,
   formaterAdresse,
   messageFinday,
@@ -48,10 +50,12 @@ interface Props {
   finday: Pret;
   conversation: ConversationSms;
   onFermer: () => void;
+  /** Une nouvelle conversation vient d'apparaître dans l'index du téléphone : on passe sur sa version définitive. */
+  onBasculer?: (conversation: ConversationSms) => void;
 }
 
 /** Fil d'une conversation SMS du téléphone, avec l'envoi d'un SMS par le téléphone lui-même. */
-export function FilFinday({ finday, conversation: c, onFermer }: Props) {
+export function FilFinday({ finday, conversation: c, onFermer, onBasculer }: Props) {
   const { depot, config, majConfig } = finday;
   const contacts = useDonneesFinday(() => depot.contacts(), "contacts", 120_000);
   const noms: Noms = contacts.donnees ?? AUCUN_NOM;
@@ -74,6 +78,16 @@ export function FilFinday({ finday, conversation: c, onFermer }: Props) {
     20_000,
   );
   const { donnees, recharger } = fil;
+
+  // Un brouillon n'a pas d'identifiant : il n'existe dans l'index qu'une fois le SMS envoyé et resynchronisé.
+  const brouillon = estNouvelleConversation(c);
+  const index = useDonneesFinday(() => (brouillon ? depot.conversations() : Promise.resolve([])), `bascule|${c.c}`, brouillon ? 6000 : 0);
+  useEffect(() => {
+    if (!brouillon || !onBasculer) return;
+    const cle = [...c.a].sort().join(",");
+    const trouvee = index.donnees?.find((x) => [...x.a].sort().join(",") === cle);
+    if (trouvee) onBasculer(trouvee);
+  }, [brouillon, index.donnees, c.a, onBasculer]);
 
   useEffect(() => {
     const suivi = suivis.current;
@@ -134,6 +148,7 @@ export function FilFinday({ finday, conversation: c, onFermer }: Props) {
       void suivreCommande(id, majEtat, suivis.current.signal).then((etat) => {
         // Le téléphone resynchronise la conversation après l'envoi : on relit sans attendre le rafraîchissement périodique.
         if (etat === "faite" || etat === "echec") setTimeout(recharger, 2500);
+        if (etat === "faite") setTimeout(index.recharger, 2500);
       });
       majEtat("attente");
       return null;
@@ -260,7 +275,20 @@ function Bulle({ message: m, premier }: { message: MessageSms; premier: boolean 
   );
 }
 
+/** Vrai quand la commande attend le téléphone depuis plus de 30 s (avant le délai d'injoignabilité). */
+function useTelephoneLent(envoi: Envoi): boolean {
+  const [lent, setLent] = useState(() => Date.now() - envoi.creeLe >= DELAI_LENT);
+  const enAttente = envoi.etat === "envoi" || envoi.etat === "attente";
+  useEffect(() => {
+    if (!enAttente || lent) return;
+    const minuterie = setTimeout(() => setLent(true), Math.max(0, DELAI_LENT - (Date.now() - envoi.creeLe)));
+    return () => clearTimeout(minuterie);
+  }, [enAttente, lent, envoi.creeLe]);
+  return enAttente && lent;
+}
+
 function BulleEnvoi({ envoi: e }: { envoi: Envoi }) {
+  const lent = useTelephoneLent(e);
   const echec = e.etat === "echec" || e.etat === "injoignable" || e.etat === "expiree";
   const Icone = e.etat === "faite" ? CircleCheck : echec ? (e.etat === "echec" ? TriangleAlert : WifiOff) : LoaderCircle;
   return (
@@ -271,6 +299,12 @@ function BulleEnvoi({ envoi: e }: { envoi: Envoi }) {
           <Icone size={12} className={clsx(Icone === LoaderCircle && "animate-spin")} aria-hidden="true" />
           {ETATS_ENVOI[e.etat]}
         </span>
+        {lent && (
+          <span role="status" className="animate-fade mt-0.5 flex items-center justify-end gap-1.5 text-[11.5px] text-texte-2">
+            <Hourglass size={12} aria-hidden="true" />
+            Le téléphone ne répond pas encore…
+          </span>
+        )}
       </div>
     </div>
   );

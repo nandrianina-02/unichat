@@ -14,6 +14,15 @@ export const MOTIF_BLOC_FINDAY = /^[A-Za-z0-9_-]{1,64}$/;
 export const TAILLE_MAX_BLOC_FINDAY = 512 * 1024;
 export const QUOTA_BLOCS_FINDAY = 3000;
 export const QUOTA_OCTETS_FINDAY = 20 * 1024 * 1024;
+/**
+ * Part du stockage D1 gratuit (5 Go pour tout UniChat) que Finday ne doit pas
+ * dépasser : le reste sert à la messagerie. L'administration alerte à 80 %.
+ */
+export const BUDGET_OCTETS_FINDAY = 2 * 1024 * 1024 * 1024;
+/** D1 gratuit : 100 000 écritures par jour pour tout le service ; on alerte quand Finday en estime 50 000. */
+export const ALERTE_ECRITURES_JOUR_FINDAY = 50_000;
+/** Seuil d'alerte du stockage, en part du budget. */
+export const ALERTE_STOCKAGE_FINDAY = 0.8;
 /** Une commande non exécutée après ce délai n'est plus envoyée par le téléphone. */
 export const DUREE_COMMANDE_FINDAY = 24 * 60 * 60 * 1000;
 /** Sujet Firebase des annonces à tous : un seul envoi, quel que soit le nombre d'appareils. */
@@ -134,6 +143,26 @@ export interface TableauFinday {
   blocs: number;
   octets: number;
   commandes7j: Record<EtatCommandeFinday, number>;
+  quotas: QuotasFinday;
+}
+
+/** Les cinq comptes qui occupent le plus de place : nom et décomptes seulement, jamais de contenu. */
+export interface GrosCompteFinday {
+  id: string;
+  nom: string;
+  octets: number;
+  blocs: number;
+}
+
+export interface QuotasFinday {
+  budgetOctets: number;
+  /** Octets stockés rapportés au budget (1 = budget atteint). */
+  partStockage: number;
+  grosComptes: GrosCompteFinday[];
+  /** Blocs écrits dans les dernières 24 h : estimation basse des écritures D1 de Finday. */
+  ecritures24h: number;
+  alerteStockage: boolean;
+  alerteEcritures: boolean;
 }
 
 /** Un compte qui utilise Finday, pour la liste de l'administration. */

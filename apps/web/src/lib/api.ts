@@ -177,7 +177,8 @@ export const api = {
   finday: {
     config: () => appel<ConfigFinday>("/finday/config"),
     annonces: () => appel<ReponseAnnoncesFinday>("/finday/annonces"),
-    blocs: (type: TypeSyncFinday, depuis = 0) => appel<{ blocs: MetaBlocFinday[] }>(`/finday/sync?type=${type}&depuis=${depuis}`),
+    // Sans type : tous les blocs (le serveur l'admet), pour dater la dernière synchronisation du téléphone.
+    blocs: (type?: TypeSyncFinday, depuis = 0) => appel<{ blocs: MetaBlocFinday[] }>(`/finday/sync?${type ? `type=${type}&` : ""}depuis=${depuis}`),
     bloc: (type: TypeSyncFinday, bloc: string) =>
       appel<{ donnees: string; majLe: number }>(`/finday/sync/${type}/${encodeURIComponent(bloc)}`),
     creerCommande: (id: string, donnees: string) => appel<void>("/finday/commandes", json("POST", { id, donnees })),

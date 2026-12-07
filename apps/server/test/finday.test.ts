@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  ALERTE_ECRITURES_JOUR_FINDAY,
+  BUDGET_OCTETS_FINDAY,
   QUOTA_BLOCS_FINDAY,
   QUOTA_OCTETS_FINDAY,
   type ActionAdmin,
@@ -186,6 +188,60 @@ describe("Finday : administration", () => {
     expect(tableau.commandes7j).toEqual({ attente: 0, faite: 0, echec: 0, expiree: 0 });
     const versions = await json<VersionsFinday>(await admin.appareil.appel("/api/admin/finday/versions"));
     expect(versions).toEqual({ derniere: null, versionMin: 0 });
+  });
+});
+
+describe("Finday : alerte de quotas", () => {
+  it("rapporte le stockage au budget, les plus gros comptes et les blocs écrits en 24 h", async () => {
+    const { t, admin, ana, bob } = await equipe();
+    const DB = t.environnement.DB;
+    const maintenant = Date.now();
+    const bloc = (id: string, nom: string, taille: number, majLe: number) =>
+      DB.prepare("INSERT INTO finday_blocs (utilisateur_id, type, bloc, donnees, taille, maj_le) VALUES (?1, 'sms', ?2, ?3, ?4, ?5)").bind(id, nom, BASE64, taille, majLe);
+    await DB.batch([
+      bloc(ana.id, "index", 3000, maintenant),
+      bloc(ana.id, "a-202601", 1000, maintenant - 2 * 24 * HEURE),
+      bloc(bob.id, "index", 500, maintenant - HEURE),
+    ]);
+    const { quotas, octets } = await json<TableauFinday>(await admin.appareil.appel("/api/admin/finday/tableau"));
+    expect(octets).toBe(4500);
+    expect(quotas.budgetOctets).toBe(BUDGET_OCTETS_FINDAY);
+    expect(quotas.partStockage).toBeCloseTo(4500 / BUDGET_OCTETS_FINDAY, 12);
+    expect(quotas.ecritures24h).toBe(2);
+    expect(quotas.grosComptes.map((g) => [g.id, g.octets, g.blocs])).toEqual([
+      [ana.id, 4000, 2],
+      [bob.id, 500, 1],
+    ]);
+    expect(quotas.grosComptes[0]?.nom).toBeTruthy();
+    expect(quotas.alerteStockage).toBe(false);
+    expect(quotas.alerteEcritures).toBe(false);
+  });
+
+  it("lève l'alerte de stockage au-delà de 80 % du budget", async () => {
+    const { t, admin, ana } = await equipe();
+    await t.environnement.DB
+      .prepare("INSERT INTO finday_blocs (utilisateur_id, type, bloc, donnees, taille, maj_le) VALUES (?1, 'sms', 'index', ?2, ?3, ?4)")
+      .bind(ana.id, BASE64, Math.ceil(BUDGET_OCTETS_FINDAY * 0.81), Date.now() - 3 * 24 * HEURE)
+      .run();
+    const { quotas } = await json<TableauFinday>(await admin.appareil.appel("/api/admin/finday/tableau"));
+    expect(quotas.alerteStockage).toBe(true);
+    expect(quotas.ecritures24h).toBe(0);
+  });
+
+  it("lève l'alerte d'écritures au-delà de 50 000 blocs touchés par jour", async () => {
+    const { t, admin, ana } = await equipe();
+    const DB = t.environnement.DB;
+    // Le quota par compte (3 000 blocs) ne s'applique qu'à l'API : une seule requête récursive atteint le seuil sans 50 000 allers-retours.
+    await DB.prepare(
+      `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+       INSERT INTO finday_blocs (utilisateur_id, type, bloc, donnees, taille, maj_le) SELECT ?2, 'sms', 'b' || i, ?3, 1, ?4 FROM n`,
+    )
+      .bind(ALERTE_ECRITURES_JOUR_FINDAY, ana.id, BASE64, Date.now())
+      .run();
+    const { quotas } = await json<TableauFinday>(await admin.appareil.appel("/api/admin/finday/tableau"));
+    expect(quotas.ecritures24h).toBe(ALERTE_ECRITURES_JOUR_FINDAY + 1);
+    expect(quotas.alerteEcritures).toBe(true);
+    expect(quotas.alerteStockage).toBe(false);
   });
 });
 
