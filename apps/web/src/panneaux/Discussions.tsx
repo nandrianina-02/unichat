@@ -25,6 +25,7 @@ import {
   Search,
   Settings,
   ShieldAlert,
+  Smartphone,
   Star,
   UserPlus,
   Video,
@@ -61,13 +62,15 @@ interface Props {
   onNouvelle: () => void;
   onParametres: () => void;
   onImportants: () => void;
+  /** Ouvre l'espace Finday (SMS et appels du téléphone) ; seule entrée sur téléphone, où la barre d'icônes est masquée. */
+  onFinday: () => void;
   onDeconnexion: () => void;
 }
 
 type Filtre = "toutes" | "non-lues" | "favoris" | "groupes";
 
 /** Colonne de gauche : en-tête, recherche, alertes, liste des discussions. */
-export function Discussions({ selection, onOuvrir, onOuvrirPersonne, onNouvelle, onParametres, onImportants, onDeconnexion }: Props) {
+export function Discussions({ selection, onOuvrir, onOuvrirPersonne, onNouvelle, onParametres, onImportants, onFinday, onDeconnexion }: Props) {
   const moi = useMoi();
   const { sessionPerdue } = useCompte();
   const { messagerie, etat } = useMessagerie();
@@ -163,6 +166,7 @@ export function Discussions({ selection, onOuvrir, onOuvrirPersonne, onNouvelle,
                   {[
                     { icone: UserPlus, libelle: "Nouveau contact", action: onNouvelle },
                     { icone: Star, libelle: "Messages importants", action: onImportants },
+                    { icone: Smartphone, libelle: "Finday", action: onFinday },
                     { icone: Settings, libelle: "Paramètres", action: onParametres },
                     { icone: LogOut, libelle: "Se déconnecter", action: onDeconnexion },
                   ].map(({ icone: Icone, libelle, action }) => (

@@ -19,6 +19,7 @@ import { Refus, refus } from "../lib/erreurs";
 import type { LigneUtilisateur } from "../lib/profils";
 import { supprimerCompte } from "../lib/suppression";
 import type { AppEnv } from "../types";
+import { adminFinday } from "./admin-finday";
 import { exigerSession } from "./garde";
 import { corpsJson, exigerConnexionRecente } from "./outils";
 
@@ -32,6 +33,9 @@ admin.use(
     await next();
   }),
 );
+
+// Espace Finday : derrière la même garde que le reste, posée juste au-dessus.
+admin.route("/finday", adminFinday);
 
 const JOUR = 24 * 60 * 60 * 1000;
 

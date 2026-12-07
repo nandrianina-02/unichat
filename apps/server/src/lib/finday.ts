@@ -1,0 +1,417 @@
+import {
+  DUREE_COMMANDE_FINDAY,
+  QUOTA_BLOCS_FINDAY,
+  QUOTA_OCTETS_FINDAY,
+  SUJET_ANNONCES_FINDAY,
+  type AnnonceFinday,
+  type AnnonceFindayAdmin,
+  type AppareilFinday,
+  type CommandeFinday,
+  type ConfigFinday,
+  type EtatCommandeFinday,
+  type MetaBlocFinday,
+  type NouvelleAnnonceFinday,
+  type ReglagesFinday,
+  type SuiviCommandeFinday,
+  type TableauFinday,
+  type TypeSyncFinday,
+  type VersionPubliee,
+} from "@unichat/shared";
+import { z } from "zod";
+import type { Bindings } from "../types";
+import { Refus } from "./erreurs";
+import { envoyerFcm, envoyerFcmSujet, lireCompteService } from "./fcm";
+
+/*
+ * Finday : configuration à distance, annonces, copies chiffrées et commandes.
+ * Contrat : docs/FINDAY.md. Le serveur ne déchiffre jamais rien ici : il range
+ * des blocs opaques et des métadonnées neutres.
+ */
+
+const HEURE = 60 * 60 * 1000;
+const JOUR = 24 * HEURE;
+/** Un appareil déjà connu n'est réécrit qu'au bout de ce délai (100 000 écritures par jour sur l'offre gratuite de D1). */
+const RAFRAICHISSEMENT_APPAREIL = 12 * HEURE;
+const DUREE_ANNONCE = 90 * JOUR;
+const APPAREIL_ACTIF = 30 * JOUR;
+/** Adresse de la dernière version publiée de Finday. */
+export const ADRESSE_VERSION_FINDAY = "https://github.com/nandrianina-02/Finday/releases/download/test/version.json";
+
+// --- Réglages ------------------------------------------------------------------------
+
+const DEFAUTS_REGLAGES: ConfigFinday = { versionMin: 0, messagerieInternet: true, syncWeb: true };
+
+export async function lireConfig(db: D1Database): Promise<ConfigFinday> {
+  const { results } = await db.prepare("SELECT cle, valeur FROM finday_reglages").all<{ cle: string; valeur: string }>();
+  const valeurs = new Map(results.map((r) => [r.cle, r.valeur]));
+  const entier = Number(valeurs.get("version_min"));
+  return {
+    versionMin: valeurs.has("version_min") && Number.isInteger(entier) && entier >= 0 ? entier : DEFAUTS_REGLAGES.versionMin,
+    messagerieInternet: valeurs.has("messagerie_internet") ? valeurs.get("messagerie_internet") === "1" : DEFAUTS_REGLAGES.messagerieInternet,
+    syncWeb: valeurs.has("sync_web") ? valeurs.get("sync_web") === "1" : DEFAUTS_REGLAGES.syncWeb,
+  };
+}
+
+/** Écrit les seuls réglages fournis ; retourne la configuration résultante. */
+export async function ecrireReglages(db: D1Database, r: ReglagesFinday, maintenant: number): Promise<ConfigFinday> {
+  const lignes: [string, string][] = [];
+  if (r.versionMin !== undefined) lignes.push(["version_min", String(r.versionMin)]);
+  if (r.messagerieInternet !== undefined) lignes.push(["messagerie_internet", r.messagerieInternet ? "1" : "0"]);
+  if (r.syncWeb !== undefined) lignes.push(["sync_web", r.syncWeb ? "1" : "0"]);
+  if (lignes.length > 0) {
+    await db.batch(
+      lignes.map(([cle, valeur]) =>
+        db
+          .prepare("INSERT INTO finday_reglages (cle, valeur, maj_le) VALUES (?1, ?2, ?3) ON CONFLICT (cle) DO UPDATE SET valeur = excluded.valeur, maj_le = excluded.maj_le")
+          .bind(cle, valeur, maintenant),
+      ),
+    );
+  }
+  return lireConfig(db);
+}
+
+/** La synchronisation vers le web peut être coupée par l'administration, pour tous les comptes. */
+export async function exigerSyncActive(db: D1Database): Promise<void> {
+  if (!(await lireConfig(db)).syncWeb) {
+    throw new Refus(503, "finday_sync_coupee", "La synchronisation de Finday vers le web est suspendue pour le moment.");
+  }
+}
+
+// --- Appareils -----------------------------------------------------------------------
+
+/** N'écrit que si une valeur change ou si la dernière écriture date de plus de 12 h. */
+export async function enregistrerAppareil(
+  db: D1Database,
+  sessionId: string,
+  utilisateurId: string,
+  a: AppareilFinday,
+  maintenant: number,
+): Promise<boolean> {
+  const actuel = await db
+    .prepare("SELECT utilisateur_id, version_code, version_nom, sync_web, vu_le FROM finday_appareils WHERE session_id = ?1")
+    .bind(sessionId)
+    .first<{ utilisateur_id: string; version_code: number; version_nom: string; sync_web: number; vu_le: number }>();
+  if (
+    actuel &&
+    actuel.utilisateur_id === utilisateurId &&
+    actuel.version_code === a.versionCode &&
+    actuel.version_nom === a.versionNom &&
+    actuel.sync_web === (a.syncWeb ? 1 : 0) &&
+    maintenant - actuel.vu_le < RAFRAICHISSEMENT_APPAREIL
+  ) {
+    return false;
+  }
+  await db
+    .prepare(
+      `INSERT INTO finday_appareils (session_id, utilisateur_id, version_code, version_nom, sync_web, vu_le)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+       ON CONFLICT (session_id) DO UPDATE SET utilisateur_id = excluded.utilisateur_id, version_code = excluded.version_code,
+         version_nom = excluded.version_nom, sync_web = excluded.sync_web, vu_le = excluded.vu_le`,
+    )
+    .bind(sessionId, utilisateurId, a.versionCode, a.versionNom, a.syncWeb ? 1 : 0, maintenant)
+    .run();
+  return true;
+}
+
+// --- Annonces ------------------------------------------------------------------------
+
+interface LigneAnnonce {
+  id: string;
+  texte_fr: string;
+  texte_en: string | null;
+  texte_mg: string | null;
+  lien: string | null;
+  version_min: number | null;
+  version_max: number | null;
+  publiee_le: number;
+}
+
+function versAnnonce(l: LigneAnnonce): AnnonceFinday {
+  return {
+    id: l.id,
+    date: l.publiee_le,
+    texte: { fr: l.texte_fr, ...(l.texte_en ? { en: l.texte_en } : {}), ...(l.texte_mg ? { mg: l.texte_mg } : {}) },
+    ...(l.lien ? { lien: l.lien } : {}),
+    ...(l.version_min !== null ? { versionMin: l.version_min } : {}),
+    ...(l.version_max !== null ? { versionMax: l.version_max } : {}),
+  };
+}
+
+/** Annonces pour tous et celles qui ciblent ce compte, non retirées, des 90 derniers jours. */
+export async function annoncesPour(db: D1Database, utilisateurId: string, maintenant: number): Promise<AnnonceFinday[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT id, texte_fr, texte_en, texte_mg, lien, version_min, version_max, publiee_le FROM finday_annonces
+       WHERE retiree_le IS NULL AND publiee_le > ?1 AND (cible_utilisateur_id IS NULL OR cible_utilisateur_id = ?2)
+       ORDER BY publiee_le DESC LIMIT 50`,
+    )
+    .bind(maintenant - DUREE_ANNONCE, utilisateurId)
+    .all<LigneAnnonce>();
+  return results.map(versAnnonce);
+}
+
+export async function annoncesAdmin(db: D1Database): Promise<AnnonceFindayAdmin[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT a.id, a.texte_fr, a.texte_en, a.texte_mg, a.lien, a.version_min, a.version_max, a.publiee_le, a.retiree_le,
+              a.cible_utilisateur_id AS cible_id, c.nom AS cible_nom, u.nom AS auteur_nom
+       FROM finday_annonces a
+       LEFT JOIN utilisateurs c ON c.id = a.cible_utilisateur_id
+       LEFT JOIN utilisateurs u ON u.id = a.auteur_id
+       ORDER BY a.publiee_le DESC LIMIT 200`,
+    )
+    .all<LigneAnnonce & { retiree_le: number | null; cible_id: string | null; cible_nom: string | null; auteur_nom: string | null }>();
+  return results.map((l) => ({
+    ...versAnnonce(l),
+    cible: l.cible_id ? { id: l.cible_id, nom: l.cible_nom ?? "Compte" } : null,
+    auteurNom: l.auteur_nom,
+    retireeLe: l.retiree_le,
+  }));
+}
+
+export function creerAnnonce(db: D1Database, id: string, auteurId: string, a: NouvelleAnnonceFinday, maintenant: number): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT INTO finday_annonces (id, texte_fr, texte_en, texte_mg, lien, cible_utilisateur_id, version_min, version_max, auteur_id, publiee_le)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`,
+    )
+    .bind(id, a.texte.fr, a.texte.en ?? null, a.texte.mg ?? null, a.lien ?? null, a.cible ?? null, a.versionMin ?? null, a.versionMax ?? null, auteurId, maintenant);
+}
+
+/** Vrai si l'annonce existait et n'était pas déjà retirée. */
+export async function retirerAnnonce(db: D1Database, id: string, maintenant: number): Promise<boolean> {
+  const { meta } = await db.prepare("UPDATE finday_annonces SET retiree_le = ?1 WHERE id = ?2 AND retiree_le IS NULL").bind(maintenant, id).run();
+  return meta.changes > 0;
+}
+
+// --- Réveil Firebase -----------------------------------------------------------------
+
+/**
+ * Réveille les appareils Finday d'un compte (sessions valables), sans contenu.
+ * Sans secret FCM_COMPTE_SERVICE rien n'est envoyé et rien n'échoue ; un jeton
+ * mort est oublié, comme dans la boîte aux lettres.
+ */
+export async function reveillerAppareils(
+  env: Bindings,
+  utilisateurId: string,
+  donnees: Record<string, string>,
+  recuperer: typeof fetch,
+  maintenant: number,
+): Promise<void> {
+  const compte = lireCompteService(env.FCM_COMPTE_SERVICE);
+  if (!compte) return;
+  const { results: jetons } = await env.DB.prepare(
+    `SELECT j.jeton FROM jetons_fcm j JOIN sessions s ON s.id = j.session_id
+     WHERE j.utilisateur_id = ?1 AND s.revoquee_le IS NULL AND s.expire_le > ?2 LIMIT 10`,
+  )
+    .bind(utilisateurId, maintenant)
+    .all<{ jeton: string }>();
+  await Promise.allSettled(
+    jetons.map(async ({ jeton }) => {
+      const { jetonMort } = await envoyerFcm(compte, jeton, donnees, recuperer, maintenant);
+      if (jetonMort) await env.DB.prepare("DELETE FROM jetons_fcm WHERE jeton = ?1").bind(jeton).run();
+    }),
+  );
+}
+
+/** Annonce : au sujet pour tous (une sous-requête), aux jetons du compte quand elle est ciblée. */
+export async function notifierAnnonce(env: Bindings, cible: string | null, recuperer: typeof fetch, maintenant: number): Promise<void> {
+  const donnees = { type: "finday_annonce" };
+  try {
+    if (cible) {
+      await reveillerAppareils(env, cible, donnees, recuperer, maintenant);
+      return;
+    }
+    const compte = lireCompteService(env.FCM_COMPTE_SERVICE);
+    if (compte) await envoyerFcmSujet(compte, SUJET_ANNONCES_FINDAY, donnees, recuperer, maintenant);
+  } catch (erreur) {
+    // L'annonce est publiée quoi qu'il arrive : Finday la lira à sa prochaine ouverture.
+    console.warn("notification d'annonce non envoyée", String(erreur));
+  }
+}
+
+// --- Blocs chiffrés ------------------------------------------------------------------
+
+export async function listerBlocs(db: D1Database, utilisateurId: string, type: TypeSyncFinday | null, depuis: number): Promise<MetaBlocFinday[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT type, bloc, maj_le, taille FROM finday_blocs
+       WHERE utilisateur_id = ?1 AND (?2 IS NULL OR type = ?2) AND maj_le >= ?3
+       ORDER BY maj_le, type, bloc`,
+    )
+    .bind(utilisateurId, type, depuis)
+    .all<{ type: TypeSyncFinday; bloc: string; maj_le: number; taille: number }>();
+  return results.map((r) => ({ type: r.type, bloc: r.bloc, majLe: r.maj_le, taille: r.taille }));
+}
+
+export async function lireBloc(db: D1Database, utilisateurId: string, type: TypeSyncFinday, bloc: string): Promise<{ donnees: string; majLe: number } | null> {
+  const l = await db
+    .prepare("SELECT donnees, maj_le FROM finday_blocs WHERE utilisateur_id = ?1 AND type = ?2 AND bloc = ?3")
+    .bind(utilisateurId, type, bloc)
+    .first<{ donnees: string; maj_le: number }>();
+  return l ? { donnees: l.donnees, majLe: l.maj_le } : null;
+}
+
+/** Dépôt ou remplacement d'un bloc, dans la limite du quota du compte (413 `quota_finday`). */
+export async function deposerBloc(
+  db: D1Database,
+  utilisateurId: string,
+  type: TypeSyncFinday,
+  bloc: string,
+  donnees: string,
+  maintenant: number,
+): Promise<number> {
+  const taille = donnees.length;
+  const existant = await db
+    .prepare("SELECT taille FROM finday_blocs WHERE utilisateur_id = ?1 AND type = ?2 AND bloc = ?3")
+    .bind(utilisateurId, type, bloc)
+    .first<{ taille: number }>();
+  const total = await db
+    .prepare("SELECT COUNT(*) AS n, COALESCE(SUM(taille), 0) AS octets FROM finday_blocs WHERE utilisateur_id = ?1")
+    .bind(utilisateurId)
+    .first<{ n: number; octets: number }>();
+  const blocs = (total?.n ?? 0) + (existant ? 0 : 1);
+  const octets = (total?.octets ?? 0) - (existant?.taille ?? 0) + taille;
+  if (blocs > QUOTA_BLOCS_FINDAY || octets > QUOTA_OCTETS_FINDAY) {
+    throw new Refus(413, "quota_finday", "Espace de synchronisation Finday plein : effacez les copies du serveur depuis Finday, puis recommencez.");
+  }
+  // Contenu identique : aucune écriture, la date reste celle du dépôt précédent.
+  await db
+    .prepare(
+      `INSERT INTO finday_blocs (utilisateur_id, type, bloc, donnees, taille, maj_le) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+       ON CONFLICT (utilisateur_id, type, bloc) DO UPDATE SET donnees = excluded.donnees, taille = excluded.taille, maj_le = excluded.maj_le
+       WHERE finday_blocs.donnees <> excluded.donnees`,
+    )
+    .bind(utilisateurId, type, bloc, donnees, taille, maintenant)
+    .run();
+  const l = await db
+    .prepare("SELECT maj_le FROM finday_blocs WHERE utilisateur_id = ?1 AND type = ?2 AND bloc = ?3")
+    .bind(utilisateurId, type, bloc)
+    .first<{ maj_le: number }>();
+  return l?.maj_le ?? maintenant;
+}
+
+export async function supprimerBloc(db: D1Database, utilisateurId: string, type: TypeSyncFinday, bloc: string): Promise<void> {
+  await db.prepare("DELETE FROM finday_blocs WHERE utilisateur_id = ?1 AND type = ?2 AND bloc = ?3").bind(utilisateurId, type, bloc).run();
+}
+
+/** Effacement total : copies et commandes en attente du compte (la synchronisation vient d'être désactivée). */
+export async function effacerCopies(db: D1Database, utilisateurId: string): Promise<void> {
+  await db.batch([
+    db.prepare("DELETE FROM finday_blocs WHERE utilisateur_id = ?1").bind(utilisateurId),
+    db.prepare("DELETE FROM finday_commandes WHERE utilisateur_id = ?1 AND etat = 'attente'").bind(utilisateurId),
+  ]);
+}
+
+// --- Commandes -----------------------------------------------------------------------
+
+export async function creerCommande(db: D1Database, utilisateurId: string, id: string, donnees: string, maintenant: number): Promise<void> {
+  const { meta } = await db
+    .prepare("INSERT INTO finday_commandes (id, utilisateur_id, donnees, etat, cree_le) VALUES (?1, ?2, ?3, 'attente', ?4) ON CONFLICT (id) DO NOTHING")
+    .bind(id, utilisateurId, donnees, maintenant)
+    .run();
+  // Même identifiant déjà pris (rejeu, ou celui d'un autre compte) : on ne l'écrase jamais.
+  if (meta.changes === 0) throw new Refus(409, "conflit", "Cette commande existe déjà.");
+}
+
+export async function commandesEnAttente(db: D1Database, utilisateurId: string, maintenant: number): Promise<CommandeFinday[]> {
+  const { results } = await db
+    .prepare("SELECT id, donnees, cree_le FROM finday_commandes WHERE utilisateur_id = ?1 AND etat = 'attente' AND cree_le > ?2 ORDER BY cree_le LIMIT 50")
+    .bind(utilisateurId, maintenant - DUREE_COMMANDE_FINDAY)
+    .all<{ id: string; donnees: string; cree_le: number }>();
+  return results.map((r) => ({ id: r.id, donnees: r.donnees, creeLe: r.cree_le }));
+}
+
+/** Une commande en attente de plus de 24 h est déjà « expirée », même avant le passage de la tâche planifiée. */
+export async function suivreCommande(db: D1Database, utilisateurId: string, id: string, maintenant: number): Promise<SuiviCommandeFinday | null> {
+  const l = await db
+    .prepare("SELECT etat, cree_le, traitee_le FROM finday_commandes WHERE id = ?1 AND utilisateur_id = ?2")
+    .bind(id, utilisateurId)
+    .first<{ etat: EtatCommandeFinday; cree_le: number; traitee_le: number | null }>();
+  if (!l) return null;
+  const perimee = l.etat === "attente" && maintenant - l.cree_le >= DUREE_COMMANDE_FINDAY;
+  return { id, etat: perimee ? "expiree" : l.etat, creeLe: l.cree_le, traiteeLe: l.traitee_le };
+}
+
+/** Résultat posté par le téléphone. Rejouer le même résultat est sans effet ; en changer est refusé. */
+export async function enregistrerResultat(
+  db: D1Database,
+  utilisateurId: string,
+  id: string,
+  etat: "faite" | "echec",
+  maintenant: number,
+): Promise<void> {
+  const suivi = await suivreCommande(db, utilisateurId, id, maintenant);
+  if (!suivi) throw new Refus(404, "introuvable", "Commande inconnue.");
+  if (suivi.etat === etat) return;
+  if (suivi.etat !== "attente") throw new Refus(409, "conflit", "Cette commande est déjà clôturée.");
+  await db
+    .prepare("UPDATE finday_commandes SET etat = ?1, traitee_le = ?2 WHERE id = ?3 AND utilisateur_id = ?4 AND etat = 'attente'")
+    .bind(etat, maintenant, id, utilisateurId)
+    .run();
+}
+
+/** Tâche planifiée : les commandes sans réponse depuis 24 h expirent ; les anciennes sont oubliées après 30 jours. */
+export async function expirerCommandes(db: D1Database, maintenant: number): Promise<void> {
+  await db.batch([
+    db.prepare("UPDATE finday_commandes SET etat = 'expiree', traitee_le = ?1 WHERE etat = 'attente' AND cree_le < ?2").bind(maintenant, maintenant - DUREE_COMMANDE_FINDAY),
+    db.prepare("DELETE FROM finday_commandes WHERE cree_le < ?1").bind(maintenant - 30 * JOUR),
+  ]);
+}
+
+// --- Administration ------------------------------------------------------------------
+
+export async function tableauFinday(db: D1Database, maintenant: number): Promise<TableauFinday> {
+  const actifs = maintenant - APPAREIL_ACTIF;
+  const resume = await db
+    .prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM finday_appareils WHERE vu_le > ?1) AS appareils,
+         (SELECT COUNT(DISTINCT utilisateur_id) FROM finday_appareils WHERE vu_le > ?1) AS comptes,
+         (SELECT COUNT(DISTINCT utilisateur_id) FROM finday_appareils WHERE vu_le > ?1 AND sync_web = 1) AS comptes_sync,
+         (SELECT COUNT(*) FROM finday_blocs) AS blocs,
+         (SELECT COALESCE(SUM(taille), 0) FROM finday_blocs) AS octets`,
+    )
+    .bind(actifs)
+    .first<Record<string, number>>();
+  const { results: versions } = await db
+    .prepare(
+      `SELECT version_code AS code, version_nom AS nom, COUNT(*) AS nombre FROM finday_appareils
+       WHERE vu_le > ?1 GROUP BY version_code, version_nom ORDER BY version_code DESC`,
+    )
+    .bind(actifs)
+    .all<{ code: number; nom: string; nombre: number }>();
+  const { results: commandes } = await db
+    .prepare("SELECT etat, COUNT(*) AS n FROM finday_commandes WHERE cree_le > ?1 GROUP BY etat")
+    .bind(maintenant - 7 * JOUR)
+    .all<{ etat: EtatCommandeFinday; n: number }>();
+  const commandes7j: Record<EtatCommandeFinday, number> = { attente: 0, faite: 0, echec: 0, expiree: 0 };
+  for (const c of commandes) if (c.etat in commandes7j) commandes7j[c.etat] = c.n;
+  return {
+    appareilsActifs: resume?.appareils ?? 0,
+    comptes: resume?.comptes ?? 0,
+    versions,
+    comptesSyncWeb: resume?.comptes_sync ?? 0,
+    blocs: resume?.blocs ?? 0,
+    octets: resume?.octets ?? 0,
+    commandes7j,
+  };
+}
+
+const schemaVersionPubliee = z.object({
+  versionCode: z.number().int().min(0),
+  versionName: z.string().max(80),
+  notes: z.string().max(5000).optional().default(""),
+});
+
+/** Dernière version publiée, lue sur GitHub : null si le fichier ne répond pas ou n'a pas la forme attendue. */
+export async function derniereVersion(recuperer: typeof fetch): Promise<VersionPubliee | null> {
+  try {
+    const r = await recuperer(ADRESSE_VERSION_FINDAY, { redirect: "follow", signal: AbortSignal.timeout(4000), headers: { Accept: "application/json" } });
+    if (!r.ok) return null;
+    const lu = schemaVersionPubliee.safeParse(await r.json());
+    return lu.success ? lu.data : null;
+  } catch {
+    return null;
+  }
+}

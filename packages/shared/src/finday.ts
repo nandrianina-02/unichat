@@ -1,0 +1,147 @@
+import { z } from "zod";
+
+/*
+ * Finday dans UniChat : configuration à distance, annonces de l'agent Finday,
+ * synchronisation chiffrée des SMS, appels et contacts vers le web, commandes
+ * d'envoi du web vers le téléphone. Contrat complet : docs/FINDAY.md.
+ */
+
+export const TYPES_SYNC_FINDAY = ["sms", "appels", "contacts"] as const;
+export type TypeSyncFinday = (typeof TYPES_SYNC_FINDAY)[number];
+
+export const MOTIF_BLOC_FINDAY = /^[A-Za-z0-9_-]{1,64}$/;
+/** Bloc chiffré en base64 : 512 Kio au plus. */
+export const TAILLE_MAX_BLOC_FINDAY = 512 * 1024;
+export const QUOTA_BLOCS_FINDAY = 3000;
+export const QUOTA_OCTETS_FINDAY = 20 * 1024 * 1024;
+/** Une commande non exécutée après ce délai n'est plus envoyée par le téléphone. */
+export const DUREE_COMMANDE_FINDAY = 24 * 60 * 60 * 1000;
+/** Sujet Firebase des annonces à tous : un seul envoi, quel que soit le nombre d'appareils. */
+export const SUJET_ANNONCES_FINDAY = "finday-annonces";
+
+const base64 = z.string().regex(/^[A-Za-z0-9+/]+={0,2}$/);
+
+export const schemaTypeSyncFinday = z.enum(TYPES_SYNC_FINDAY);
+export const schemaBlocFinday = z.string().regex(MOTIF_BLOC_FINDAY);
+
+export interface ConfigFinday {
+  versionMin: number;
+  messagerieInternet: boolean;
+  syncWeb: boolean;
+}
+
+export const schemaAppareilFinday = z
+  .object({
+    versionCode: z.number().int().min(0).max(100_000_000),
+    versionNom: z.string().min(1).max(40),
+    syncWeb: z.boolean(),
+  })
+  .strict();
+export type AppareilFinday = z.infer<typeof schemaAppareilFinday>;
+
+export interface TexteAnnonceFinday {
+  fr: string;
+  en?: string;
+  mg?: string;
+}
+
+export interface AnnonceFinday {
+  id: string;
+  /** Date de publication, en millisecondes. */
+  date: number;
+  texte: TexteAnnonceFinday;
+  lien?: string;
+  versionMin?: number;
+  versionMax?: number;
+}
+
+export interface ReponseAnnoncesFinday {
+  annonces: AnnonceFinday[];
+}
+
+export interface MetaBlocFinday {
+  type: TypeSyncFinday;
+  bloc: string;
+  majLe: number;
+  taille: number;
+}
+
+export const schemaDepotBlocFinday = z
+  .object({ donnees: base64.max(TAILLE_MAX_BLOC_FINDAY) })
+  .strict();
+
+export const schemaCommandeFinday = z
+  .object({
+    id: z.string().uuid(),
+    donnees: base64.max(64 * 1024),
+  })
+  .strict();
+
+export type EtatCommandeFinday = "attente" | "faite" | "echec" | "expiree";
+
+export interface CommandeFinday {
+  id: string;
+  donnees: string;
+  creeLe: number;
+}
+
+export interface SuiviCommandeFinday {
+  id: string;
+  etat: EtatCommandeFinday;
+  creeLe: number;
+  traiteeLe: number | null;
+}
+
+export const schemaResultatCommandeFinday = z.object({ etat: z.enum(["faite", "echec"]) }).strict();
+
+// --- Administration ---------------------------------------------------------------
+
+const texteAnnonce = z.string().trim().min(1).max(1000);
+
+export const schemaNouvelleAnnonceFinday = z
+  .object({
+    texte: z.object({ fr: texteAnnonce, en: texteAnnonce.optional(), mg: texteAnnonce.optional() }).strict(),
+    lien: z.string().url().max(500).startsWith("https://").optional(),
+    cible: z.string().min(1).max(64).optional(),
+    versionMin: z.number().int().min(0).optional(),
+    versionMax: z.number().int().min(0).optional(),
+    notifier: z.boolean(),
+  })
+  .strict();
+export type NouvelleAnnonceFinday = z.infer<typeof schemaNouvelleAnnonceFinday>;
+
+export interface AnnonceFindayAdmin extends AnnonceFinday {
+  cible: { id: string; nom: string } | null;
+  auteurNom: string | null;
+  retireeLe: number | null;
+}
+
+export const schemaReglagesFinday = z
+  .object({
+    versionMin: z.number().int().min(0).max(100_000_000).optional(),
+    messagerieInternet: z.boolean().optional(),
+    syncWeb: z.boolean().optional(),
+  })
+  .strict();
+export type ReglagesFinday = z.infer<typeof schemaReglagesFinday>;
+
+export interface TableauFinday {
+  appareilsActifs: number;
+  comptes: number;
+  versions: { code: number; nom: string; nombre: number }[];
+  comptesSyncWeb: number;
+  blocs: number;
+  octets: number;
+  commandes7j: Record<EtatCommandeFinday, number>;
+}
+
+export interface VersionPubliee {
+  versionCode: number;
+  versionName: string;
+  notes: string;
+}
+
+export interface VersionsFinday {
+  derniere: VersionPubliee | null;
+  versionMin: number;
+}

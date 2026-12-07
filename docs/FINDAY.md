@@ -1,0 +1,247 @@
+# Finday dans UniChat
+
+Finday (application Android SMS, appels, contacts : dépôt
+https://github.com/nandrianina-02/Finday, code local `c:\dev\finday`) partage
+déjà les comptes, les clés et la messagerie Internet d'UniChat. Ce document
+fixe le contrat des deux ajouts suivants. Serveur, web et Finday s'y
+conforment ; toute divergence se corrige ici d'abord.
+
+1. **Espace Finday de l'administration** : annonces de l'agent Finday,
+   statistiques, versions, réglages à distance.
+2. **Finday sur le web** : un espace « Finday » de l'application web UniChat
+   montre les SMS, l'historique d'appels et les noms des contacts du
+   téléphone, et permet d'envoyer un SMS, que le téléphone envoie avec sa SIM.
+
+## 1. Principes
+
+- **Bout en bout.** Le serveur ne lit jamais un SMS, un numéro de
+  correspondant, un nom de contact ni un appel. Il garde des blocs chiffrés
+  et des métadonnées neutres (type, identifiant de bloc opaque, date de mise
+  à jour, taille).
+- **Consentement.** La synchronisation est désactivée par défaut dans Finday ;
+  l'utilisateur l'active explicitement. La désactiver efface les copies du
+  serveur.
+- **Offre gratuite.** D1 : 100 000 écritures par jour pour tout le service.
+  Un bloc n'est réécrit que si son contenu a changé ; l'envoi initial est
+  étalé (au plus 300 blocs par passage). Workers : 10 ms de calcul et
+  50 sous-requêtes par requête, d'où l'envoi Firebase par sujet pour les
+  annonces à tous.
+- **Rien dans les journaux.** Ni texte, ni numéro, ni code.
+
+## 2. Chiffrement
+
+L'identité du compte (`IdentitePrivee`) est la même sur tous ses appareils
+reliés (voir `packages/chiffrement/src/identite.ts`, et son portage Kotlin
+`com.finday.app.unichat.chiffrement`). On en tire une clé symétrique :
+
+```
+cleSync = deriver(identite.echange.secrete, sel = 32 octets nuls, info = "Finday-sync-v1", taille = 32)
+```
+
+`deriver` est HKDF-SHA256 (`primitives.ts` ; `Primitives.kt`, mêmes
+paramètres). Un appareil qui n'a pas l'identité (chiffrement « à relier ») ne
+peut ni lire ni écrire : il doit d'abord être relié par QR code.
+
+Chiffrement d'un bloc et d'une commande : `sceller` (AES-256-GCM, nonce de
+12 octets aléatoire placé devant), puis base64 standard (`versBase64`).
+
+| Objet | Données associées (`associe`, UTF-8) |
+|---|---|
+| Bloc | `"Finday-sync:" + type + ":" + bloc` |
+| Commande | `"Finday-commande:" + id` |
+| Résultat de commande | (aucun contenu chiffré : seulement un état) |
+
+Les données associées lient le contenu à sa place : le serveur ne peut pas
+échanger deux blocs sans que le déchiffrement échoue.
+
+## 3. Contenu des blocs (JSON clair, avant chiffrement)
+
+Identifiant de conversation `c` : les 16 premiers caractères hexadécimaux du
+SHA-256 de la liste triée des adresses normalisées jointes par `,`
+(numéro malgache sous la forme `+2613XXXXXXXX`, sinon l'adresse telle
+quelle, par exemple un expéditeur alphanumérique « Airtel »). Il est opaque
+pour le serveur.
+
+### type `sms`
+
+- Bloc `index` : la liste des conversations.
+
+  ```json
+  { "v": 1, "conversations": [
+    { "c": "9f2a…", "a": ["+261341234567"], "d": 1733500000000, "p": "Aperçu du dernier message", "n": 2 }
+  ] }
+  ```
+  `d` : date du dernier message (ms) ; `p` : aperçu (120 caractères au plus) ;
+  `n` : non lus.
+
+- Bloc `<c>-<AAAAMM>` : les messages d'une conversation pour un mois (heure
+  locale du téléphone).
+
+  ```json
+  { "v": 1, "c": "9f2a…", "messages": [
+    { "id": "s1234", "d": 1733500000000, "b": "r", "t": "Texte", "m": false, "sim": 1 }
+  ] }
+  ```
+  `id` : `s` + identifiant SMS du téléphone, ou `m` + identifiant MMS ;
+  `b` : `r` reçu, `e` envoyé, `a` en cours d'envoi, `x` échec ;
+  `m` : vrai pour un MMS (le web affiche « Pièce jointe, voir sur le
+  téléphone » à côté de son texte) ; `sim` : emplacement de la SIM, facultatif.
+
+Historique envoyé : douze mois au plus, du plus récent au plus ancien.
+
+### type `appels`
+
+- Bloc `<AAAAMM>` :
+
+  ```json
+  { "v": 1, "appels": [ { "id": "a99", "n": "+261341234567", "d": 1733500000000, "du": 64, "k": "r" } ] }
+  ```
+  `k` : `r` reçu, `e` émis, `m` manqué, `x` refusé, `b` bloqué ; `du` en
+  secondes. Douze mois au plus.
+
+### type `contacts`
+
+- Blocs `<i>` (0, 1, 2…) de 500 contacts au plus :
+
+  ```json
+  { "v": 1, "contacts": [ { "n": "Rakoto", "t": ["+261341234567"] } ] }
+  ```
+  Le web s'en sert pour remplacer un numéro par un nom. Rien d'autre (pas de
+  photo, pas d'adresse).
+
+Taille d'un bloc chiffré : 512 Kio au plus (base64). Au-delà, Finday coupe le
+bloc mensuel en `<c>-<AAAAMM>-2`, `-3`…
+
+## 4. Commandes (web vers téléphone)
+
+Contenu clair d'une commande d'envoi :
+
+```json
+{ "v": 1, "type": "sms", "a": ["+261341234567"], "t": "Texte du message" }
+```
+
+Déroulé :
+1. Le web tire `id` (UUID v4), chiffre, `POST /api/finday/commandes`.
+2. Le serveur range la commande (`attente`) et réveille les appareils Finday
+   du compte par Firebase : données `{ "type": "finday_commande" }`.
+3. Finday lit `GET /api/finday/commandes`, déchiffre, envoie le SMS avec la
+   SIM par défaut, puis `POST /api/finday/commandes/:id` avec
+   `{ "etat": "faite" }` ou `{ "etat": "echec" }`, et resynchronise la
+   conversation.
+4. Le web suit l'état par `GET /api/finday/commandes/:id` (toutes les 3 s,
+   deux minutes au plus) ; au-delà, il affiche « Téléphone injoignable ».
+
+Une commande en attente depuis plus de 24 heures passe en `expiree` et n'est
+plus exécutée (le téléphone vérifie aussi la date).
+
+## 5. Base de données (migration `0014_finday_admin_sync.sql`)
+
+```sql
+CREATE TABLE finday_appareils (
+  session_id TEXT PRIMARY KEY REFERENCES sessions (id) ON DELETE CASCADE,
+  utilisateur_id TEXT NOT NULL REFERENCES utilisateurs (id) ON DELETE CASCADE,
+  version_code INTEGER NOT NULL,
+  version_nom TEXT NOT NULL,
+  sync_web INTEGER NOT NULL DEFAULT 0,
+  vu_le INTEGER NOT NULL
+);
+CREATE TABLE finday_annonces (
+  id TEXT PRIMARY KEY,
+  texte_fr TEXT NOT NULL, texte_en TEXT, texte_mg TEXT,
+  lien TEXT,
+  cible_utilisateur_id TEXT REFERENCES utilisateurs (id) ON DELETE CASCADE,
+  version_min INTEGER, version_max INTEGER,
+  auteur_id TEXT NOT NULL,
+  publiee_le INTEGER NOT NULL,
+  retiree_le INTEGER
+);
+CREATE TABLE finday_reglages (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL, maj_le INTEGER NOT NULL);
+CREATE TABLE finday_blocs (
+  utilisateur_id TEXT NOT NULL REFERENCES utilisateurs (id) ON DELETE CASCADE,
+  type TEXT NOT NULL, bloc TEXT NOT NULL,
+  donnees TEXT NOT NULL, taille INTEGER NOT NULL, maj_le INTEGER NOT NULL,
+  PRIMARY KEY (utilisateur_id, type, bloc)
+);
+CREATE TABLE finday_commandes (
+  id TEXT PRIMARY KEY,
+  utilisateur_id TEXT NOT NULL REFERENCES utilisateurs (id) ON DELETE CASCADE,
+  donnees TEXT NOT NULL,
+  etat TEXT NOT NULL,
+  cree_le INTEGER NOT NULL,
+  traitee_le INTEGER
+);
+```
+(index utiles : `finday_appareils (utilisateur_id)`, `finday_annonces (publiee_le)`,
+`finday_blocs (utilisateur_id, type, maj_le)`, `finday_commandes (utilisateur_id, etat)`.)
+
+Réglages (`finday_reglages.cle`) : `version_min` (entier, défaut 0),
+`messagerie_internet` (`1`/`0`, défaut `1`), `sync_web` (`1`/`0`, défaut `1`).
+
+Quotas par compte : 3 000 blocs, 20 Mio au total ; au-delà, `PUT` répond
+413 `quota_finday`.
+
+## 6. API (session obligatoire, schémas zod dans `packages/shared/src/finday.ts`)
+
+Côté utilisateur (`/api/finday`) :
+
+| Méthode et chemin | Corps / réponse |
+|---|---|
+| `GET /config` | `{ versionMin, messagerieInternet, syncWeb }` |
+| `POST /appareil` | `{ versionCode, versionNom, syncWeb }` → 204. Écrit seulement si une valeur change ou si `vu_le` a plus de 12 h. |
+| `GET /annonces` | `{ annonces: [{ id, date, texte: { fr, en?, mg? }, lien?, versionMin?, versionMax? }] }` : celles pour tous et celles ciblant ce compte, non retirées, des 90 derniers jours |
+| `GET /sync?type=sms&depuis=0` | `{ blocs: [{ type, bloc, majLe, taille }] }` (sans contenu) |
+| `GET /sync/:type/:bloc` | `{ donnees, majLe }` ou 404 |
+| `PUT /sync/:type/:bloc` | `{ donnees }` → `{ majLe }` |
+| `DELETE /sync/:type/:bloc` | 204 |
+| `DELETE /sync` | efface toutes les copies du compte → 204 |
+| `POST /commandes` | `{ id, donnees }` → 201 ; réveille Finday |
+| `GET /commandes` | `{ commandes: [{ id, donnees, creeLe }] }` : en attente, moins de 24 h |
+| `GET /commandes/:id` | `{ id, etat, creeLe, traiteeLe }` |
+| `POST /commandes/:id` | `{ etat: "faite" | "echec" }` → 204 |
+
+`type` ∈ `sms`, `appels`, `contacts` ; `bloc` : `^[A-Za-z0-9_-]{1,64}$`.
+Si le réglage `sync_web` vaut `0`, `PUT /sync` et `POST /commandes` répondent
+503 `finday_sync_coupee`.
+
+Côté administration (`/api/admin/finday`, droit vérifié comme le reste de
+l'administration, chaque modification tracée par `tracer`) :
+
+| Méthode et chemin | Rôle |
+|---|---|
+| `GET /tableau` | appareils actifs (30 j), comptes distincts, répartition des versions `[{ code, nom, nombre }]`, comptes avec synchronisation web, blocs et taille stockés, commandes des 7 derniers jours par état |
+| `GET /annonces` | toutes, les plus récentes d'abord, avec cible (id et nom du compte) |
+| `POST /annonces` | `{ texte: { fr, en?, mg? }, lien?, cible?: id de compte, versionMin?, versionMax?, notifier: boolean }` |
+| `DELETE /annonces/:id` | retire l'annonce (`retiree_le`) |
+| `GET /versions` | `{ derniere: { versionCode, versionName, notes } | null, versionMin }` ; `derniere` est lue côté serveur dans `https://github.com/nandrianina-02/Finday/releases/download/test/version.json` |
+| `PUT /reglages` | `{ versionMin?, messagerieInternet?, syncWeb? }` |
+
+Notification d'une annonce : à tous, message Firebase **par sujet**
+`finday-annonces` (une seule sous-requête), données
+`{ "type": "finday_annonce" }` ; à un compte, à chacun de ses jetons
+(`jetons_fcm`). Finday s'abonne au sujet quand ses notifications Internet
+sont actives.
+
+Nouvelles actions d'administration : `finday_annonce`, `finday_annonce_retiree`,
+`finday_reglages` ; nouveau `cibleType` : `finday`.
+
+## 7. Finday
+
+- Rapport d'appareil au démarrage (une fois par jour au plus), lecture de la
+  configuration : en dessous de `versionMin`, l'agent Finday dit qu'une mise à
+  jour est requise ; `messagerieInternet = false` fait passer les envois par
+  SMS ; `syncWeb = false` suspend la synchronisation.
+- L'agent lit `GET /api/finday/annonces` (le fichier `annonces/annonces.json`
+  du dépôt n'est plus lu).
+- Réglage « Finday sur le web » (Paramètres > Messagerie Internet) :
+  interrupteur de synchronisation, « Relier un navigateur » (Finday lit le
+  QR code affiché par UniChat web et donne l'identité, rôle donneur),
+  « Effacer les copies du serveur ».
+
+## 8. UniChat web
+
+- Onglet « Finday » de l'administration : tableau, annonces, versions et
+  réglages.
+- Espace « Finday » de l'application (à côté des discussions) : conversations
+  SMS, fil d'une conversation, envoi par le téléphone avec son état, journal
+  des appels, noms des contacts. Sans identité sur ce navigateur : invite à
+  le relier depuis Finday.

@@ -1,5 +1,15 @@
 import type {
   ActionAdmin,
+  AnnonceFindayAdmin,
+  ConfigFinday,
+  MetaBlocFinday,
+  NouvelleAnnonceFinday,
+  ReglagesFinday,
+  ReponseAnnoncesFinday,
+  SuiviCommandeFinday,
+  TableauFinday,
+  TypeSyncFinday,
+  VersionsFinday,
   ApercuInvitation,
   AppareilsCompte,
   ApercuLien,
@@ -154,7 +164,27 @@ export const api = {
   relierAppareil: (canal: string, appareil: InscriptionCles["appareil"]) => appel<EtatCles>("/cles/appareil", json("POST", { canal, appareil })),
   reinitialiserCles: (inscription: InscriptionCles) => appel<EtatCles>("/cles/reinitialisation", json("POST", inscription)),
 
+  // Finday (docs/FINDAY.md §6) : le serveur ne voit que des blocs chiffrés. Le web ne dépose
+  // aucun bloc, il lit ceux que le téléphone a synchronisés et lui confie des commandes.
+  finday: {
+    config: () => appel<ConfigFinday>("/finday/config"),
+    annonces: () => appel<ReponseAnnoncesFinday>("/finday/annonces"),
+    blocs: (type: TypeSyncFinday, depuis = 0) => appel<{ blocs: MetaBlocFinday[] }>(`/finday/sync?type=${type}&depuis=${depuis}`),
+    bloc: (type: TypeSyncFinday, bloc: string) =>
+      appel<{ donnees: string; majLe: number }>(`/finday/sync/${type}/${encodeURIComponent(bloc)}`),
+    creerCommande: (id: string, donnees: string) => appel<void>("/finday/commandes", json("POST", { id, donnees })),
+    commande: (id: string) => appel<SuiviCommandeFinday>(`/finday/commandes/${encodeURIComponent(id)}`),
+  },
+
   admin: {
+    finday: {
+      tableau: () => appel<TableauFinday>("/admin/finday/tableau"),
+      annonces: () => appel<{ annonces: AnnonceFindayAdmin[] }>("/admin/finday/annonces"),
+      creerAnnonce: (annonce: NouvelleAnnonceFinday) => appel<void>("/admin/finday/annonces", json("POST", annonce)),
+      retirerAnnonce: (id: string) => appel<void>(`/admin/finday/annonces/${encodeURIComponent(id)}`, { method: "DELETE" }),
+      versions: () => appel<VersionsFinday>("/admin/finday/versions"),
+      reglages: (reglages: ReglagesFinday) => appel<void>("/admin/finday/reglages", json("PUT", reglages)),
+    },
     tableau: () => appel<TableauAdmin>("/admin/tableau"),
     utilisateurs: (q: string, filtre: "tous" | "signales" | "suspendus", avant?: number) =>
       appel<{ utilisateurs: UtilisateurAdmin[]; suite: number | null }>(

@@ -1,21 +1,23 @@
 import clsx from "clsx";
-import { ArrowLeft, Flag, LayoutDashboard, ScrollText, ShieldCheck, UsersRound, X, type LucideIcon } from "lucide-react";
+import { ArrowLeft, Flag, LayoutDashboard, ScrollText, ShieldCheck, Smartphone, UsersRound, X, type LucideIcon } from "lucide-react";
 import { useState } from "react";
 import { BoutonIcone } from "../composants/BoutonIcone";
 import { api } from "../lib/api";
 import { useRetourSysteme } from "../lib/retour";
 import { Comptes } from "./admin/Comptes";
+import { Finday } from "./admin/Finday";
 import { Journal } from "./admin/Journal";
 import { Signalements } from "./admin/Signalements";
 import { Tableau } from "./admin/Tableau";
 import { Attente, useChargement } from "./admin/outils";
 
-type Onglet = "tableau" | "comptes" | "signalements" | "journal";
+type Onglet = "tableau" | "comptes" | "signalements" | "finday" | "journal";
 
 const ONGLETS: { id: Onglet; libelle: string; icone: LucideIcon }[] = [
   { id: "tableau", libelle: "Tableau de bord", icone: LayoutDashboard },
   { id: "comptes", libelle: "Comptes", icone: UsersRound },
   { id: "signalements", libelle: "Signalements", icone: Flag },
+  { id: "finday", libelle: "Finday", icone: Smartphone },
   { id: "journal", libelle: "Journal", icone: ScrollText },
 ];
 
@@ -91,6 +93,7 @@ export function Administration({ onFermer }: { onFermer: () => void }) {
             ))}
           {onglet === "comptes" && <Comptes ouvert={compte} onOuvrir={setCompte} />}
           {onglet === "signalements" && <Signalements onOuvrirCompte={ouvrirCompte} onTraite={() => setVersion((v) => v + 1)} />}
+          {onglet === "finday" && <Finday />}
           {onglet === "journal" && <Journal />}
         </div>
       </div>

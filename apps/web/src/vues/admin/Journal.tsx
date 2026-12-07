@@ -1,6 +1,6 @@
 import type { ActionAdmin, ActionAdministration } from "@unichat/shared";
 import clsx from "clsx";
-import { Ban, Check, LogOut, ShieldCheck, Trash2, UsersRound, type LucideIcon } from "lucide-react";
+import { Ban, BellOff, Check, LogOut, Megaphone, ShieldCheck, SlidersHorizontal, Trash2, UsersRound, type LucideIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../../lib/api";
 import { Attente, dateHeure, useChargement } from "./outils";
@@ -12,6 +12,9 @@ const ACTIONS: Record<ActionAdministration, { icone: LucideIcon; verbe: string }
   suppression_compte: { icone: Trash2, verbe: "a supprimé le compte de" },
   fermeture_groupe: { icone: UsersRound, verbe: "a fermé le groupe" },
   signalement_classe: { icone: Check, verbe: "a classé sans suite un signalement" },
+  finday_annonce: { icone: Megaphone, verbe: "a publié une annonce Finday" },
+  finday_annonce_retiree: { icone: BellOff, verbe: "a retiré une annonce Finday" },
+  finday_reglages: { icone: SlidersHorizontal, verbe: "a modifié les réglages de Finday" },
 };
 
 /** Ce que l'administration a fait, et pourquoi : la modération reste vérifiable. */
@@ -44,7 +47,7 @@ export function Journal() {
               <div className="min-w-0 flex-1">
                 <p className="text-[14.5px] text-texte">
                   {a.adminNom} {verbe}
-                  {a.cibleNom && ` ${a.action === "fermeture_groupe" ? `« ${a.cibleNom} »` : a.cibleNom}`}
+                  {a.cibleNom && a.cibleType !== "finday" && ` ${a.action === "fermeture_groupe" ? `« ${a.cibleNom} »` : a.cibleNom}`}
                 </p>
                 {a.detail && <p className="mt-0.5 text-[13.5px] text-texte-2">{a.detail}</p>}
               </div>

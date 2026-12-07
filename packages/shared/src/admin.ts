@@ -107,13 +107,16 @@ export type ActionAdministration =
   | "deconnexion"
   | "suppression_compte"
   | "fermeture_groupe"
-  | "signalement_classe";
+  | "signalement_classe"
+  | "finday_annonce"
+  | "finday_annonce_retiree"
+  | "finday_reglages";
 
 export interface ActionAdmin {
   id: string;
   adminNom: string;
   action: ActionAdministration;
-  cibleType: "utilisateur" | "groupe" | "signalement";
+  cibleType: "utilisateur" | "groupe" | "signalement" | "finday";
   cibleId: string;
   cibleNom: string | null;
   detail: string | null;

@@ -2,6 +2,7 @@ export * from "./admin";
 export * from "./cles";
 export * from "./connexion";
 export * from "./decouverte";
+export * from "./finday";
 export * from "./groupes";
 export * from "./medias";
 export * from "./moderation";

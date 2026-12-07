@@ -80,6 +80,24 @@ async function jetonAcces(compte: CompteService, recuperer: typeof fetch, mainte
   return json.access_token;
 }
 
+/** Corps commun des envois : priorité haute pour réveiller le téléphone en veille, expiration après un jour. */
+async function poster(
+  compte: CompteService,
+  destinataire: { token: string } | { topic: string },
+  donnees: Record<string, string>,
+  recuperer: typeof fetch,
+  maintenant: number,
+): Promise<Response> {
+  const acces = await jetonAcces(compte, recuperer, maintenant);
+  return recuperer(`https://fcm.googleapis.com/v1/projects/${compte.project_id}/messages:send`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${acces}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      message: { ...destinataire, data: donnees, android: { priority: "HIGH", ttl: "86400s" } },
+    }),
+  });
+}
+
 /**
  * Envoie un message de données à un appareil. Retourne vrai si le jeton est
  * mort (application désinstallée, données effacées) : l'appelant l'oublie.
@@ -91,20 +109,25 @@ export async function envoyerFcm(
   recuperer: typeof fetch,
   maintenant: number,
 ): Promise<{ jetonMort: boolean }> {
-  const acces = await jetonAcces(compte, recuperer, maintenant);
-  const reponse = await recuperer(`https://fcm.googleapis.com/v1/projects/${compte.project_id}/messages:send`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${acces}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      message: {
-        token: jeton,
-        data: donnees,
-        // Priorité haute : le message doit réveiller le téléphone en veille ; il expire après un jour.
-        android: { priority: "HIGH", ttl: "86400s" },
-      },
-    }),
-  });
+  const reponse = await poster(compte, { token: jeton }, donnees, recuperer, maintenant);
   if (reponse.ok) return { jetonMort: false };
   const texte = await reponse.text().catch(() => "");
   return { jetonMort: reponse.status === 404 || texte.includes("UNREGISTERED") };
+}
+
+/**
+ * Envoie un message de données à tous les appareils abonnés à un sujet : une
+ * seule sous-requête, quel que soit leur nombre (les Workers gratuits en
+ * accordent 50 par requête). Retourne vrai si Firebase a accepté le message.
+ */
+export async function envoyerFcmSujet(
+  compte: CompteService,
+  sujet: string,
+  donnees: Record<string, string>,
+  recuperer: typeof fetch,
+  maintenant: number,
+): Promise<boolean> {
+  const reponse = await poster(compte, { topic: sujet }, donnees, recuperer, maintenant);
+  if (!reponse.ok) await reponse.text().catch(() => "");
+  return reponse.ok;
 }

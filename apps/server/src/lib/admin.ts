@@ -19,7 +19,7 @@ export function estAdmin(env: Bindings, utilisateurId: string): boolean {
 export interface Trace {
   admin: { id: string; nom: string };
   action: ActionAdministration;
-  cibleType: "utilisateur" | "groupe" | "signalement";
+  cibleType: "utilisateur" | "groupe" | "signalement" | "finday";
   cibleId: string;
   cibleNom: string | null;
   detail?: string | null;

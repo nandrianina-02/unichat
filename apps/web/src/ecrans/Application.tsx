@@ -1,6 +1,6 @@
 import { autreParticipant, conversationDirecte, conversationGroupe, estGroupe, idGroupe } from "@unichat/shared";
 import clsx from "clsx";
-import { MessageSquareText, Settings } from "lucide-react";
+import { MessageSquareText, Settings, Smartphone } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Apparition, useEncoreVisible, useSortie } from "../composants/Apparition";
 import { Avatar } from "../composants/Avatar";
@@ -9,6 +9,8 @@ import { Dialogue } from "../composants/Dialogue";
 import { DialogueTheme } from "../composants/DialogueTheme";
 import { CouchePanneau, usePile } from "../composants/Panneau";
 import { useCompte, useMoi } from "../lib/compte";
+import type { ConversationSms } from "../lib/finday";
+import { useFinday } from "../lib/finday-react";
 import { invitationEnAttente } from "../lib/invitation";
 import { useMessagerie } from "../lib/messagerie-react";
 import { Activite } from "../panneaux/Activite";
@@ -20,6 +22,7 @@ import { DialogueRejoindre } from "../composants/LienGroupe";
 import { invitationGroupeEnAttente, oublierInvitationGroupe } from "../lib/invitation";
 import { useRetourSysteme } from "../lib/retour";
 import { Discussions } from "../panneaux/Discussions";
+import { ListeFinday } from "../panneaux/Finday";
 import { NouveauGroupe } from "../panneaux/NouveauGroupe";
 import { NouvelleDiscussion } from "../panneaux/NouvelleDiscussion";
 import { Parametres } from "../panneaux/Parametres";
@@ -31,6 +34,7 @@ import { Accueil } from "../vues/Accueil";
 import { Administration } from "../vues/Administration";
 import { Discussion } from "../vues/Discussion";
 import { FicheContact } from "../vues/FicheContact";
+import { FilFinday } from "../vues/FilFinday";
 import { InfosGroupe } from "../vues/InfosGroupe";
 import { RechercheMessages } from "../vues/RechercheMessages";
 import { Galerie } from "../vues/Galerie";
@@ -48,6 +52,8 @@ type Principal =
       /** Message à montrer en ouvrant la discussion. */
       cible?: string;
     }
+  /** Conversation SMS du téléphone, dans l'espace Finday. */
+  | { type: "finday"; conversation: ConversationSms }
   /** Espace d'administration (comptes désignés par le serveur). */
   | { type: "admin" };
 
@@ -64,6 +70,9 @@ export function Application() {
   const { messagerie } = useMessagerie();
   const { pile, ouvrir, retour, toutFermer, retirer } = usePile<Vue>();
   const [principal, setPrincipal] = useState<Principal>(ACCUEIL);
+  // Colonne de gauche : discussions UniChat, ou SMS et appels du téléphone (Finday).
+  const [espace, setEspace] = useState<"discussions" | "finday">("discussions");
+  const finday = useFinday(espace === "finday");
   const [theme, setTheme] = useState(false);
   const [fond, setFond] = useState(false);
   const [deconnexion, setDeconnexion] = useState(false);
@@ -119,7 +128,15 @@ export function Application() {
   }, [invitation, ouvrir]);
 
   const base = pile.find((e) => !e.fermeture)?.vue ?? null;
-  const onglet = base === null || base === "nouvelle" ? "discussions" : base === "profil" ? "profil" : "parametres";
+  const onglet = base === null || base === "nouvelle" ? espace : base === "profil" ? "profil" : "parametres";
+
+  const changerEspace = useCallback(
+    (suivant: "discussions" | "finday") => {
+      setEspace(suivant);
+      setPrincipal((p) => (p.type === "finday" || (suivant === "finday" && p.type === "discussion") ? ACCUEIL : p));
+    },
+    [],
+  );
 
   const allerA = useCallback(
     (vue: Vue | null) => {
@@ -200,9 +217,28 @@ export function Application() {
   return (
     <div className="animate-fade flex h-full overflow-hidden bg-fond">
       <nav aria-label="Navigation" className="hidden w-16 shrink-0 flex-col items-center justify-between border-r border-bordure bg-entete py-3 md:flex">
-        <BoutonIcone libelle="Discussions" actif={onglet === "discussions"} onClick={() => allerA(null)}>
-          <MessageSquareText size={22} />
-        </BoutonIcone>
+        <div className="flex flex-col items-center gap-3">
+          <BoutonIcone
+            libelle="Discussions"
+            actif={onglet === "discussions"}
+            onClick={() => {
+              changerEspace("discussions");
+              allerA(null);
+            }}
+          >
+            <MessageSquareText size={22} />
+          </BoutonIcone>
+          <BoutonIcone
+            libelle="Finday"
+            actif={onglet === "finday"}
+            onClick={() => {
+              changerEspace("finday");
+              allerA(null);
+            }}
+          >
+            <Smartphone size={22} />
+          </BoutonIcone>
+        </div>
         <div className="flex flex-col items-center gap-3">
           <BoutonIcone libelle="Paramètres" actif={onglet === "parametres"} onClick={() => allerA("parametres")}>
             <Settings size={22} />
@@ -220,6 +256,14 @@ export function Application() {
       </nav>
 
       <aside className="relative flex w-full shrink-0 flex-col overflow-hidden border-bordure bg-panneau md:w-[380px] md:border-r lg:w-[30%] lg:min-w-[340px] lg:max-w-[460px]">
+        {espace === "finday" ? (
+          <ListeFinday
+            finday={finday}
+            selection={principal.type === "finday" ? principal.conversation.c : null}
+            onOuvrir={(conversation) => setPrincipal({ type: "finday", conversation })}
+            onDiscussions={() => changerEspace("discussions")}
+          />
+        ) : (
         <Discussions
           selection={selection}
           onOuvrir={ouvrirDiscussion}
@@ -227,8 +271,10 @@ export function Application() {
           onNouvelle={() => allerA("nouvelle")}
           onParametres={() => allerA("parametres")}
           onImportants={() => allerA("importants")}
+          onFinday={() => changerEspace("finday")}
           onDeconnexion={() => setDeconnexion(true)}
         />
+        )}
         {pile.map((e, i) => (
           <CouchePanneau key={e.cle} fermeture={e.fermeture} niveau={i} onFini={() => retirer(e.cle)} onRetour={retour}>
             {rendre(e.vue)}
@@ -301,6 +347,13 @@ export function Application() {
                   </PanneauCote>
                 )}
               </Apparition>
+            </VuePrincipale>
+          )}
+        </Apparition>
+        <Apparition>
+          {principal.type === "finday" && finday.statut === "pret" && (
+            <VuePrincipale key={principal.conversation.c}>
+              <FilFinday finday={finday} conversation={principal.conversation} onFermer={() => setPrincipal(ACCUEIL)} />
             </VuePrincipale>
           )}
         </Apparition>

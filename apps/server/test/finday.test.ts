@@ -1,0 +1,317 @@
+import { describe, expect, it } from "vitest";
+import {
+  QUOTA_BLOCS_FINDAY,
+  QUOTA_OCTETS_FINDAY,
+  type ActionAdmin,
+  type AnnonceFindayAdmin,
+  type ConfigFinday,
+  type Moi,
+  type ReponseAnnoncesFinday,
+  type SuiviCommandeFinday,
+  type TableauFinday,
+  type VersionsFinday,
+} from "@unichat/shared";
+import { expirerCommandes } from "../src/lib/finday";
+import { HEURE, identite, preparer } from "./outils";
+
+type Contexte = Awaited<ReturnType<typeof preparer>>;
+
+const json = async <T>(r: Response): Promise<T> => (await r.json()) as T;
+
+async function personne(t: Contexte, prefixe: string) {
+  const appareil = await t.connecter(identite(prefixe));
+  const pseudo = `${prefixe}_${crypto.randomUUID().slice(0, 8)}`;
+  const moi = await json<Moi>(await appareil.appel("/api/moi", { method: "PATCH", json: { pseudo } }));
+  return { appareil, id: moi.id };
+}
+
+async function equipe() {
+  const t = await preparer();
+  // La base est partagée entre les tests : les réglages et le tableau sont globaux, on repart de zéro.
+  await t.environnement.DB.batch(
+    ["finday_reglages", "finday_appareils", "finday_annonces", "finday_commandes", "finday_blocs"].map((table) => t.environnement.DB.prepare(`DELETE FROM ${table}`)),
+  );
+  const admin = await personne(t, "admin");
+  const ana = await personne(t, "ana");
+  const bob = await personne(t, "bob");
+  t.environnement.ADMINS = admin.id;
+  return { t, admin, ana, bob };
+}
+
+const BASE64 = "QUJDREVGR0g=";
+
+describe("Finday : configuration et appareils", () => {
+  it("donne les valeurs par défaut, puis celles de l'administration", async () => {
+    const { admin, ana } = await equipe();
+    expect(await json<ConfigFinday>(await ana.appareil.appel("/api/finday/config"))).toEqual({
+      versionMin: 0,
+      messagerieInternet: true,
+      syncWeb: true,
+    });
+    const r = await admin.appareil.appel("/api/admin/finday/reglages", { method: "PUT", json: { versionMin: 12, messagerieInternet: false } });
+    expect(r.status).toBe(200);
+    expect(await json<ConfigFinday>(await ana.appareil.appel("/api/finday/config"))).toEqual({
+      versionMin: 12,
+      messagerieInternet: false,
+      syncWeb: true,
+    });
+  });
+
+  it("refuse un appel sans session", async () => {
+    const t = await preparer();
+    expect((await t.requete("/api/finday/config")).status).toBe(401);
+  });
+
+  it("n'écrit l'appareil que si une valeur change ou après 12 h", async () => {
+    const { t, ana } = await equipe();
+    const rapport = (v: Partial<{ versionCode: number; versionNom: string; syncWeb: boolean }> = {}) =>
+      ana.appareil.appel("/api/finday/appareil", { method: "POST", json: { versionCode: 5, versionNom: "1.0.5", syncWeb: false, ...v } });
+    const vuLe = async () =>
+      (await t.environnement.DB.prepare("SELECT vu_le FROM finday_appareils WHERE utilisateur_id = ?1").bind(ana.id).first<{ vu_le: number }>())!.vu_le;
+
+    expect((await rapport()).status).toBe(204);
+    const premier = await vuLe();
+    t.avancer(HEURE);
+    expect((await rapport()).status).toBe(204);
+    expect(await vuLe()).toBe(premier);
+    t.avancer(HEURE);
+    await rapport({ syncWeb: true });
+    expect(await vuLe()).toBeGreaterThan(premier);
+    const deuxieme = await vuLe();
+    t.avancer(13 * HEURE);
+    await rapport({ syncWeb: true });
+    expect(await vuLe()).toBeGreaterThan(deuxieme);
+  });
+
+  it("rejette un rapport mal formé", async () => {
+    const { ana } = await equipe();
+    const r = await ana.appareil.appel("/api/finday/appareil", { method: "POST", json: { versionCode: "x", versionNom: "", syncWeb: 1 } });
+    expect(r.status).toBe(400);
+  });
+});
+
+describe("Finday : administration", () => {
+  it("refuse l'espace à un compte ordinaire, comme une adresse inconnue", async () => {
+    const { ana } = await equipe();
+    for (const chemin of ["/tableau", "/annonces", "/versions"]) {
+      expect((await ana.appareil.appel(`/api/admin/finday${chemin}`)).status).toBe(404);
+    }
+    expect((await ana.appareil.appel("/api/admin/finday/reglages", { method: "PUT", json: { syncWeb: false } })).status).toBe(404);
+    expect((await ana.appareil.appel("/api/admin/finday/annonces", { method: "POST", json: { texte: { fr: "x" }, notifier: false } })).status).toBe(404);
+  });
+
+  it("publie une annonce visible par tous, la retire, et trace chaque modification", async () => {
+    const { admin, ana } = await equipe();
+    const r = await admin.appareil.appel("/api/admin/finday/annonces", {
+      method: "POST",
+      json: { texte: { fr: "Nouvelle version", en: "New version" }, lien: "https://exemple.org/maj", notifier: true },
+    });
+    expect(r.status).toBe(201);
+    const annonce = await json<AnnonceFindayAdmin>(r);
+    expect(annonce.cible).toBeNull();
+
+    const vues = await json<ReponseAnnoncesFinday>(await ana.appareil.appel("/api/finday/annonces"));
+    expect(vues.annonces).toHaveLength(1);
+    expect(vues.annonces[0]).toMatchObject({ id: annonce.id, texte: { fr: "Nouvelle version", en: "New version" }, lien: "https://exemple.org/maj" });
+
+    expect((await admin.appareil.appel(`/api/admin/finday/annonces/${annonce.id}`, { method: "DELETE" })).status).toBe(204);
+    expect((await admin.appareil.appel(`/api/admin/finday/annonces/${annonce.id}`, { method: "DELETE" })).status).toBe(404);
+    expect((await json<ReponseAnnoncesFinday>(await ana.appareil.appel("/api/finday/annonces"))).annonces).toHaveLength(0);
+    const toutes = await json<{ annonces: AnnonceFindayAdmin[] }>(await admin.appareil.appel("/api/admin/finday/annonces"));
+    expect(toutes.annonces[0]?.retireeLe).not.toBeNull();
+
+    const journal = await json<{ actions: ActionAdmin[] }>(await admin.appareil.appel("/api/admin/journal"));
+    const actions = journal.actions.filter((a) => a.cibleType === "finday").map((a) => a.action);
+    expect(actions).toEqual(expect.arrayContaining(["finday_annonce", "finday_annonce_retiree"]));
+  });
+
+  it("une annonce ciblée n'est visible que du compte visé, et la cible doit exister", async () => {
+    const { admin, ana, bob } = await equipe();
+    const inconnue = await admin.appareil.appel("/api/admin/finday/annonces", {
+      method: "POST",
+      json: { texte: { fr: "Pour personne" }, cible: "compte-absent", notifier: false },
+    });
+    expect(inconnue.status).toBe(404);
+
+    const r = await admin.appareil.appel("/api/admin/finday/annonces", {
+      method: "POST",
+      json: { texte: { fr: "Pour Ana" }, cible: ana.id, notifier: true },
+    });
+    expect(r.status).toBe(201);
+    expect((await json<AnnonceFindayAdmin>(r)).cible?.id).toBe(ana.id);
+    expect((await json<ReponseAnnoncesFinday>(await ana.appareil.appel("/api/finday/annonces"))).annonces).toHaveLength(1);
+    expect((await json<ReponseAnnoncesFinday>(await bob.appareil.appel("/api/finday/annonces"))).annonces).toHaveLength(0);
+  });
+
+  it("n'affiche plus une annonce de plus de 90 jours", async () => {
+    const { t, admin } = await equipe();
+    await admin.appareil.appel("/api/admin/finday/annonces", { method: "POST", json: { texte: { fr: "Ancienne" }, notifier: false } });
+    t.avancer(91 * 24 * HEURE);
+    // Les sessions ont expiré avec le temps : une nouvelle connexion lit les annonces.
+    const nouveau = await t.connecter(identite("tard"));
+    expect((await json<ReponseAnnoncesFinday>(await nouveau.appel("/api/finday/annonces"))).annonces).toHaveLength(0);
+  });
+
+  it("valide l'annonce et les réglages", async () => {
+    const { admin } = await equipe();
+    const mauvais = (corps: unknown) => admin.appareil.appel("/api/admin/finday/annonces", { method: "POST", json: corps });
+    expect((await mauvais({ texte: { fr: "" }, notifier: false })).status).toBe(400);
+    expect((await mauvais({ texte: { fr: "x" }, lien: "http://non-securise.org", notifier: false })).status).toBe(400);
+    expect((await mauvais({ texte: { fr: "x" }, versionMin: 9, versionMax: 3, notifier: false })).status).toBe(400);
+    expect((await admin.appareil.appel("/api/admin/finday/reglages", { method: "PUT", json: { inconnu: true } })).status).toBe(400);
+  });
+
+  it("tableau et versions : réponses sans erreur, version publiée nulle si GitHub ne répond pas", async () => {
+    const { admin, ana } = await equipe();
+    await ana.appareil.appel("/api/finday/appareil", { method: "POST", json: { versionCode: 7, versionNom: "1.0.7", syncWeb: true } });
+    const tableau = await json<TableauFinday>(await admin.appareil.appel("/api/admin/finday/tableau"));
+    expect(tableau.appareilsActifs).toBe(1);
+    expect(tableau.comptes).toBe(1);
+    expect(tableau.comptesSyncWeb).toBe(1);
+    expect(tableau.versions).toEqual([{ code: 7, nom: "1.0.7", nombre: 1 }]);
+    expect(tableau.commandes7j).toEqual({ attente: 0, faite: 0, echec: 0, expiree: 0 });
+    const versions = await json<VersionsFinday>(await admin.appareil.appel("/api/admin/finday/versions"));
+    expect(versions).toEqual({ derniere: null, versionMin: 0 });
+  });
+});
+
+describe("Finday : copies chiffrées", () => {
+  const depot = (p: { appareil: { appel: (c: string, i?: RequestInit & { json?: unknown }) => Promise<Response> } }, chemin: string, donnees = BASE64) =>
+    p.appareil.appel(`/api/finday/sync/${chemin}`, { method: "PUT", json: { donnees } });
+
+  it("dépose, liste, relit, supprime, efface tout", async () => {
+    const { ana, bob } = await equipe();
+    const r = await depot(ana, "sms/index");
+    expect(r.status).toBe(200);
+    expect((await json<{ majLe: number }>(r)).majLe).toBeGreaterThan(0);
+    await depot(ana, "appels/202412");
+
+    const liste = await json<{ blocs: { type: string; bloc: string; taille: number }[] }>(await ana.appareil.appel("/api/finday/sync?type=sms&depuis=0"));
+    expect(liste.blocs).toEqual([expect.objectContaining({ type: "sms", bloc: "index", taille: BASE64.length })]);
+    expect(JSON.stringify(liste)).not.toContain(BASE64);
+    expect((await json<{ blocs: unknown[] }>(await ana.appareil.appel("/api/finday/sync"))).blocs).toHaveLength(2);
+
+    expect(await json<{ donnees: string }>(await ana.appareil.appel("/api/finday/sync/sms/index"))).toMatchObject({ donnees: BASE64 });
+    // Les copies d'un compte restent à lui.
+    expect((await bob.appareil.appel("/api/finday/sync/sms/index")).status).toBe(404);
+
+    expect((await ana.appareil.appel("/api/finday/sync/sms/index", { method: "DELETE" })).status).toBe(204);
+    expect((await ana.appareil.appel("/api/finday/sync/sms/index")).status).toBe(404);
+    expect((await ana.appareil.appel("/api/finday/sync", { method: "DELETE" })).status).toBe(204);
+    expect((await json<{ blocs: unknown[] }>(await ana.appareil.appel("/api/finday/sync"))).blocs).toHaveLength(0);
+  });
+
+  it("ne réécrit pas un bloc dont le contenu n'a pas changé", async () => {
+    const { t, ana } = await equipe();
+    const premier = (await json<{ majLe: number }>(await depot(ana, "sms/index"))).majLe;
+    t.avancer(HEURE);
+    expect((await json<{ majLe: number }>(await depot(ana, "sms/index"))).majLe).toBe(premier);
+    t.avancer(HEURE);
+    expect((await json<{ majLe: number }>(await depot(ana, "sms/index", "QUJD"))).majLe).toBeGreaterThan(premier);
+  });
+
+  it("refuse un type, un nom de bloc ou un contenu invalide", async () => {
+    const { ana } = await equipe();
+    expect((await depot(ana, "photos/index")).status).toBe(400);
+    expect((await depot(ana, "sms/un.bloc")).status).toBe(400);
+    expect((await depot(ana, "sms/index", "pas du base64 !")).status).toBe(400);
+  });
+
+  it("applique le quota de 3 000 blocs (413 quota_finday), sans bloquer le remplacement d'un bloc existant", async () => {
+    const { t, ana } = await equipe();
+    await t.environnement.DB.prepare(
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2)
+       INSERT INTO finday_blocs (utilisateur_id, type, bloc, donnees, taille, maj_le) SELECT ?1, 'contacts', 'b' || i, 'QUJD', 4, 1 FROM n`,
+    )
+      .bind(ana.id, QUOTA_BLOCS_FINDAY)
+      .run();
+    const r = await depot(ana, "sms/nouveau");
+    expect(r.status).toBe(413);
+    expect((await json<{ erreur: string }>(r)).erreur).toBe("quota_finday");
+    expect((await depot(ana, "contacts/b1", "QUJDRA==")).status).toBe(200);
+  });
+
+  it("applique le quota de 20 Mio (413 quota_finday)", async () => {
+    const { t, ana } = await equipe();
+    await t.environnement.DB.prepare("INSERT INTO finday_blocs (utilisateur_id, type, bloc, donnees, taille, maj_le) VALUES (?1, 'appels', 'gros', 'QUJD', ?2, 1)")
+      .bind(ana.id, QUOTA_OCTETS_FINDAY - 2)
+      .run();
+    const r = await depot(ana, "sms/index");
+    expect(r.status).toBe(413);
+    expect((await json<{ erreur: string }>(r)).erreur).toBe("quota_finday");
+  });
+
+  it("coupée par l'administration : PUT /sync répond 503, la lecture et l'effacement restent possibles", async () => {
+    const { admin, ana } = await equipe();
+    await depot(ana, "sms/index");
+    await admin.appareil.appel("/api/admin/finday/reglages", { method: "PUT", json: { syncWeb: false } });
+    const r = await depot(ana, "sms/autre");
+    expect(r.status).toBe(503);
+    expect((await json<{ erreur: string }>(r)).erreur).toBe("finday_sync_coupee");
+    expect((await ana.appareil.appel("/api/finday/sync/sms/index")).status).toBe(200);
+    expect((await ana.appareil.appel("/api/finday/sync", { method: "DELETE" })).status).toBe(204);
+  });
+});
+
+describe("Finday : commandes d'envoi", () => {
+  const nouvelle = (p: { appareil: { appel: (c: string, i?: RequestInit & { json?: unknown }) => Promise<Response> } }, id = crypto.randomUUID()) =>
+    p.appareil.appel("/api/finday/commandes", { method: "POST", json: { id, donnees: BASE64 } }).then((r) => ({ r, id }));
+
+  it("crée, liste, suit et clôture une commande", async () => {
+    const { ana, bob } = await equipe();
+    const { r, id } = await nouvelle(ana);
+    expect(r.status).toBe(201);
+
+    const liste = await json<{ commandes: { id: string; donnees: string; creeLe: number }[] }>(await ana.appareil.appel("/api/finday/commandes"));
+    expect(liste.commandes).toEqual([expect.objectContaining({ id, donnees: BASE64 })]);
+    expect((await json<{ commandes: unknown[] }>(await bob.appareil.appel("/api/finday/commandes"))).commandes).toHaveLength(0);
+    expect((await bob.appareil.appel(`/api/finday/commandes/${id}`)).status).toBe(404);
+    expect((await bob.appareil.appel(`/api/finday/commandes/${id}`, { method: "POST", json: { etat: "faite" } })).status).toBe(404);
+
+    expect((await json<SuiviCommandeFinday>(await ana.appareil.appel(`/api/finday/commandes/${id}`))).etat).toBe("attente");
+    expect((await ana.appareil.appel(`/api/finday/commandes/${id}`, { method: "POST", json: { etat: "faite" } })).status).toBe(204);
+    const suivi = await json<SuiviCommandeFinday>(await ana.appareil.appel(`/api/finday/commandes/${id}`));
+    expect(suivi.etat).toBe("faite");
+    expect(suivi.traiteeLe).not.toBeNull();
+    // Rejeu du même résultat accepté, résultat contraire refusé, commande plus listée.
+    expect((await ana.appareil.appel(`/api/finday/commandes/${id}`, { method: "POST", json: { etat: "faite" } })).status).toBe(204);
+    expect((await ana.appareil.appel(`/api/finday/commandes/${id}`, { method: "POST", json: { etat: "echec" } })).status).toBe(409);
+    expect((await json<{ commandes: unknown[] }>(await ana.appareil.appel("/api/finday/commandes"))).commandes).toHaveLength(0);
+  });
+
+  it("refuse un identifiant déjà pris et un contenu invalide", async () => {
+    const { ana, bob } = await equipe();
+    const { id } = await nouvelle(ana);
+    expect((await nouvelle(bob, id)).r.status).toBe(409);
+    expect((await ana.appareil.appel("/api/finday/commandes", { method: "POST", json: { id: "pas-un-uuid", donnees: BASE64 } })).status).toBe(400);
+  });
+
+  it("une commande de plus de 24 h n'est plus listée, apparaît expirée, puis la tâche planifiée la clôt", async () => {
+    const { t, ana } = await equipe();
+    const { id } = await nouvelle(ana);
+    t.avancer(25 * HEURE);
+    const lire = (chemin: string) => t.environnement.DB.prepare(chemin).bind(id).first<{ etat: string }>();
+    expect((await lire("SELECT etat FROM finday_commandes WHERE id = ?1"))?.etat).toBe("attente");
+    await expirerCommandes(t.environnement.DB, t.maintenant());
+    expect((await lire("SELECT etat FROM finday_commandes WHERE id = ?1"))?.etat).toBe("expiree");
+  });
+
+  it("côté API, une commande périmée est déjà vue comme expirée et ne se clôt plus", async () => {
+    const { t, ana } = await equipe();
+    const { id } = await nouvelle(ana);
+    t.avancer(23 * HEURE);
+    expect((await json<{ commandes: unknown[] }>(await ana.appareil.appel("/api/finday/commandes"))).commandes).toHaveLength(1);
+    t.avancer(2 * HEURE);
+    expect((await json<{ commandes: unknown[] }>(await ana.appareil.appel("/api/finday/commandes"))).commandes).toHaveLength(0);
+    expect((await json<SuiviCommandeFinday>(await ana.appareil.appel(`/api/finday/commandes/${id}`))).etat).toBe("expiree");
+    expect((await ana.appareil.appel(`/api/finday/commandes/${id}`, { method: "POST", json: { etat: "faite" } })).status).toBe(409);
+  });
+
+  it("coupée par l'administration : POST /commandes répond 503", async () => {
+    const { admin, ana } = await equipe();
+    await admin.appareil.appel("/api/admin/finday/reglages", { method: "PUT", json: { syncWeb: false } });
+    const { r } = await nouvelle(ana);
+    expect(r.status).toBe(503);
+    expect((await json<{ erreur: string }>(r)).erreur).toBe("finday_sync_coupee");
+  });
+});
