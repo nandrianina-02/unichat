@@ -24,12 +24,14 @@ import { Refus, refus } from "../lib/erreurs";
 import { creerSession, revoquer } from "../lib/sessions";
 import { confirmerConnexion, demanderConnexion } from "../lib/telephone";
 import type { AppEnv } from "../types";
+import { connexionQr } from "./connexion-qr";
 import { exigerSession } from "./garde";
 import { COOKIE_ETAT, COOKIE_SESSION, MINUTE, corpsJson, effacerCookie, ip, lieu, limiter, poserCookie, poserCookieSession } from "./outils";
 
 const DUREE_ETAT = 10 * MINUTE;
 
 export const auth = new Hono<AppEnv>();
+auth.route("/qr", connexionQr);
 
 function configuration(env: AppEnv["Bindings"]): ConfigGoogle | null {
   if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) return null;

@@ -1,5 +1,6 @@
 export * from "./admin";
 export * from "./cles";
+export * from "./connexion-qr";
 export * from "./connexion";
 export * from "./decouverte";
 export * from "./finday";

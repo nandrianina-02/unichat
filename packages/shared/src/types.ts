@@ -66,6 +66,7 @@ export type TypeEvenement =
   | "compte_suspendu"
   | "suspension_levee"
   | "appareil_relie"
+  | "connexion_qr"
   | "cles_reinitialisees"
   | "telephone_ajoute"
   | "telephone_retire";

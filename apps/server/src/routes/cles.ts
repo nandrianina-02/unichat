@@ -328,7 +328,7 @@ async function etatLiaison(db: D1Database, l: LigneLiaison, sessionId: string): 
 }
 
 /** Seul un appareil inscrit peut donner l'identité : un appareil non relié n'a rien à transmettre. */
-async function exigerAppareilInscrit(c: Context<AppEnv>): Promise<void> {
+export async function exigerAppareilInscrit(c: Context<AppEnv>): Promise<void> {
   if (!(await appareilDeLaSession(c.env.DB, c.get("session")))) {
     throw new Refus(409, "appareil_non_relie", "Cet appareil n'a pas les clés du compte : il ne peut pas les transmettre.");
   }

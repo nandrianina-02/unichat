@@ -27,6 +27,11 @@ export async function nettoyer(env: Bindings, maintenant: number, recuperer: typ
     // et l'historique déposé pour l'appareil relié (moins d'une heure).
     db.prepare("DELETE FROM morceaux_historique WHERE canal IN (SELECT canal FROM liaisons WHERE expire_le < ?1)").bind(maintenant - HEURE),
     db.prepare("DELETE FROM liaisons WHERE expire_le < ?1").bind(maintenant - HEURE),
+    // Connexions par QR code : deux minutes de vie, une heure de grâce pour un jeton jamais repris.
+    db.prepare("DELETE FROM connexions_qr WHERE cree_le < ?1").bind(maintenant - HEURE),
+    // Jeton approuvé mais jamais repris : passé la durée de la liaison, il ne sert plus ;
+    // il ne doit pas rester en clair une heure de plus.
+    db.prepare("UPDATE connexions_qr SET jeton = NULL WHERE jeton IS NOT NULL AND approuvee_le < ?1").bind(maintenant - 10 * 60 * 1000),
     // Journal de l'administration : un an.
     db.prepare("DELETE FROM actions_admin WHERE cree_le < ?1").bind(maintenant - 365 * JOUR),
     // Vérifications de téléphone abandonnées : le code chez Mess a expiré avec elles.

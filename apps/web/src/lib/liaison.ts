@@ -1,5 +1,5 @@
 import { HISTORIQUE, type EtatHistorique, type EtatLiaison } from "@unichat/shared";
-import type { IdentitePrivee, RoleLiaison } from "@unichat/chiffrement";
+import type { CodeLiaison, IdentitePrivee, Paire, RoleLiaison } from "@unichat/chiffrement";
 import { ErreurApi, api } from "./api";
 import type { ArchiveHistorique, Messagerie } from "./messagerie";
 
@@ -170,6 +170,45 @@ async function sansEchec(transfert: Promise<number | null>): Promise<number | nu
   }
 }
 
+/** Ce qu'un appareil qui affiche un code garde pour mener la liaison : de quoi la reprendre après un rechargement de page. */
+export interface DepartAffichage {
+  canal: string;
+  code: CodeLiaison;
+  paire: Paire;
+}
+
+/**
+ * Suite de la liaison pour l'appareil qui a affiché le code : attente de la
+ * réponse, preuve, clés, historique. Séparée de `afficherCode` pour que le
+ * navigateur connecté par QR code (le canal est ouvert côté serveur par
+ * l'approbation, pas par `creerLiaison`) reparte d'un canal, d'un code et
+ * d'une paire déjà existants, relus après un rechargement de page.
+ */
+export async function poursuivreAffichage(role: RoleLiaison, { canal, code, paire }: DepartAffichage, messagerie: Messagerie, { etape, signal }: Suivi): Promise<FinLiaison> {
+  const c = await bibliotheque();
+  const lu = await attendre(canal, (e) => e.etat !== "attente", signal);
+  const autreCle = c.depuisBase64(lu.reponse!.cle);
+  if (!c.verifierPreuve(code, autreCle, c.depuisBase64(lu.reponse!.preuve))) {
+    throw new ErreurLiaison("La réponse reçue ne vient pas de l'appareil qui a lu ce code. Recommencez avec un nouveau code.");
+  }
+  const cle = c.cleCommune(code, paire, autreCle);
+  if (role === "receveur") {
+    etape("Clés reçues. Inscription de cet appareil…");
+    const avecCles = lu.cles ? lu : await attendre(canal, (e) => Boolean(e.cles), signal);
+    const identite = c.ouvrirIdentite(cle, canal, c.depuisBase64(avecCles.cles!));
+    await verifierCompte(identite);
+    // Une poursuite abandonnée (fenêtre fermée) ne doit pas inscrire l'appareil une seconde fois.
+    if (signal.aborted) throw new DOMException("Liaison annulée", "AbortError");
+    await messagerie.relier(canal, identite);
+    return { autre: lu.autre, historique: await sansEchec(recevoirHistorique(canal, cle, messagerie, { etape, signal })) };
+  }
+  etape(`Transmission des clés à ${lu.autre ?? "l'autre appareil"}…`);
+  await api.deposerCles(canal, c.versBase64(c.scellerIdentite(cle, canal, await identiteADonner(messagerie))));
+  etape("Clés transmises. L'autre appareil termine la liaison…");
+  const { autre } = await attendre(canal, (e) => e.etat === "termine", signal);
+  return { autre, historique: await sansEchec(envoyerHistorique(canal, cle, messagerie, etape)) };
+}
+
 /**
  * Cet appareil affiche un code. Rend le texte du QR code et de quoi mener
  * la liaison jusqu'au bout, une fois le code lu par l'autre appareil. La
@@ -179,30 +218,11 @@ export async function afficherCode(role: RoleLiaison, messagerie: Messagerie) {
   const c = await bibliotheque();
   const { canal, expireLe } = await api.creerLiaison(role);
   const { code, paire } = c.preparerCode(canal, role);
-
-  async function poursuivre({ etape, signal }: Suivi): Promise<FinLiaison> {
-    const lu = await attendre(canal, (e) => e.etat !== "attente", signal);
-    const autreCle = c.depuisBase64(lu.reponse!.cle);
-    if (!c.verifierPreuve(code, autreCle, c.depuisBase64(lu.reponse!.preuve))) {
-      throw new ErreurLiaison("La réponse reçue ne vient pas de l'appareil qui a lu ce code. Recommencez avec un nouveau code.");
-    }
-    const cle = c.cleCommune(code, paire, autreCle);
-    if (role === "receveur") {
-      etape("Clés reçues. Inscription de cet appareil…");
-      const avecCles = lu.cles ? lu : await attendre(canal, (e) => Boolean(e.cles), signal);
-      const identite = c.ouvrirIdentite(cle, canal, c.depuisBase64(avecCles.cles!));
-      await verifierCompte(identite);
-      await messagerie.relier(canal, identite);
-      return { autre: lu.autre, historique: await sansEchec(recevoirHistorique(canal, cle, messagerie, { etape, signal })) };
-    }
-    etape(`Transmission des clés à ${lu.autre ?? "l'autre appareil"}…`);
-    await api.deposerCles(canal, c.versBase64(c.scellerIdentite(cle, canal, await identiteADonner(messagerie))));
-    etape("Clés transmises. L'autre appareil termine la liaison…");
-    const { autre } = await attendre(canal, (e) => e.etat === "termine", signal);
-    return { autre, historique: await sansEchec(envoyerHistorique(canal, cle, messagerie, etape)) };
-  }
-
-  return { texte: c.encoderCode(code), expireLe, poursuivre };
+  return {
+    texte: c.encoderCode(code),
+    expireLe,
+    poursuivre: (suivi: Suivi) => poursuivreAffichage(role, { canal, code, paire }, messagerie, suivi),
+  };
 }
 
 /** Cet appareil a lu (ou collé) le code affiché par l'autre. */

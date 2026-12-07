@@ -260,3 +260,71 @@ Nouvelles actions d'administration : `finday_annonce`, `finday_annonce_retiree`,
   SMS, fil d'une conversation, envoi par le téléphone avec son état, journal
   des appels, noms des contacts. Sans identité sur ce navigateur : invite à
   le relier depuis Finday.
+
+## 9. Connexion web par Finday (QR code)
+
+Comme WhatsApp Web : la page de connexion d'UniChat web affiche un QR code ;
+Finday le lit ; le navigateur s'ouvre sur le compte de Finday et reçoit les
+clés du compte, en un seul scan. Le navigateur n'a pas besoin d'être déjà
+connecté, ni au même compte.
+
+### Principe
+
+Le QR code est un code de liaison ordinaire (`encoderCode`, rôle
+`receveur`, voir `packages/chiffrement/src/liaison.ts`) dont le canal est
+aussi celui d'une **connexion en attente**. Finday, qui sait déjà lire un
+code `r` et donner l'identité (rôle donneur), fait en plus deux appels avant
+le déroulé habituel : il lit les informations de la connexion, demande
+confirmation à l'utilisateur, puis l'approuve. L'approbation crée la session
+du navigateur et la ligne `liaisons` (créateur : la session du navigateur,
+rôle `receveur`) ; la suite est la liaison standard.
+
+### Base de données (migration `0015_connexion_qr.sql`)
+
+```sql
+CREATE TABLE connexions_qr (
+  canal TEXT PRIMARY KEY,
+  sondage_hash TEXT NOT NULL,      -- SHA-256 du jeton de sondage, connu du seul navigateur
+  appareil TEXT NOT NULL,          -- nomAppareil(User-Agent) du navigateur
+  ville TEXT, pays TEXT,           -- lieu(c) du navigateur
+  cree_le INTEGER NOT NULL,
+  expire_le INTEGER NOT NULL,      -- cree_le + 2 minutes
+  utilisateur_id TEXT REFERENCES utilisateurs (id) ON DELETE CASCADE,
+  jeton TEXT,                      -- jeton de session en clair, effacé dès que le navigateur l'a pris
+  approuvee_le INTEGER,
+  retiree_le INTEGER
+);
+```
+La tâche planifiée supprime les lignes de plus d'une heure.
+
+### API
+
+| Méthode et chemin | Session | Rôle |
+|---|---|---|
+| `POST /api/auth/qr` | non (Origin vérifiée, 20 par 10 min et par IP) | crée la connexion en attente → 201 `{ canal, sondage, expireLe }`. `canal` : 16 octets aléatoires en base64 URL (22 caractères, comme une liaison) ; `sondage` : 32 octets aléatoires, jamais dans le QR code. |
+| `GET /api/auth/qr/:canal` + en-tête `X-Sondage` | non (120 par minute et par IP) | `{ etat: "attente" | "approuvee" | "expiree" }`. La première lecture après approbation pose le cookie de session (`poserCookieSession`), efface `jeton` et note `retiree_le` ; les suivantes répondent `{ etat: "utilisee" }`. Sondage faux ou canal inconnu : 404. |
+| `GET /api/auth/qr/:canal/infos` | oui (Finday) | `{ appareil, ville, pays, expireLe }` d'une connexion en attente ; 404 `connexion_qr_inconnue` sinon, 410 `connexion_qr_expiree` si expirée. |
+| `POST /api/auth/qr/:canal/approuver` | oui, appareil inscrit (il donnera les clés) | crée une session web pour ce compte (`creerSession`, plateforme `web`, appareil et lieu de la ligne), la ligne `liaisons` (canal identique, `createur_session` = la nouvelle session, `createur_role = 'receveur'`, expiration `LIAISON.duree`), garde le jeton → 204. 409 si déjà approuvée, 410 si expirée, 403 si le compte est suspendu. Événement de sécurité journalisé pour le compte (nouvelle connexion par QR code, avec l'appareil). |
+
+### Navigateur
+
+1. « Se connecter avec Finday » sur l'écran de connexion : `POST /api/auth/qr`,
+   `preparerCode(canal, "receveur")`, QR code `encoderCode(code)`, renouvelé
+   à l'expiration. La paire éphémère, le secret et le canal sont gardés dans
+   `sessionStorage` (clé `unichat-connexion-finday`), le sondage en mémoire.
+2. Sondage toutes les 2 s. `approuvee` : le cookie est posé, le compte se
+   recharge (`/api/moi`).
+3. Une fois l'application ouverte, si `sessionStorage` contient une
+   connexion Finday de moins de 5 minutes, la fenêtre de liaison s'ouvre
+   d'elle-même et poursuit comme l'appareil qui a affiché le code (rôle
+   receveur) : attente de la réponse, vérification de la preuve, identité
+   ouverte, `messagerie.relier`, historique. `sessionStorage` est vidé à la
+   fin, en cas d'échec ou d'expiration.
+
+### Finday
+
+À la lecture d'un code `r` (« Relier un navigateur ») : `GET …/infos`. 200 →
+confirmation « Connecter <appareil> (<ville>) à votre compte ? Ce navigateur
+pourra lire vos messages et vos SMS synchronisés, et envoyer des SMS depuis
+ce téléphone. » → `POST …/approuver` → liaison donneur habituelle. 404 →
+liaison donneur habituelle (navigateur déjà connecté au même compte).

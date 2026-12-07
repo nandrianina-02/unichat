@@ -22,6 +22,7 @@ import type {
   Decision,
   ErreurApiCorps,
   EtatCles,
+  EtatConnexionQr,
   EtatHistorique,
   EtatLiaison,
   FicheAdmin,
@@ -34,6 +35,7 @@ import type {
   Groupe,
   MajProfil,
   Moi,
+  NouvelleConnexionQr,
   Signalement,
 } from "@unichat/shared";
 
@@ -138,6 +140,11 @@ export const api = {
   rejoindre: (code: string) => appel<Groupe>(`/invitations/${encodeURIComponent(code)}`, { method: "POST" }),
   nommerAdmin: (id: string, membre: string) =>
     appel<Groupe>(`/groupes/${encodeURIComponent(id)}/admins/${encodeURIComponent(membre)}`, { method: "POST" }),
+
+  // Connexion par QR code lu depuis Finday : sans session, le sondage tient lieu de preuve.
+  ouvrirConnexionQr: () => appel<NouvelleConnexionQr>("/auth/qr", json("POST")),
+  sonderConnexionQr: (canal: string, sondage: string) =>
+    appel<EtatConnexionQr>(`/auth/qr/${encodeURIComponent(canal)}`, { headers: { "X-Sondage": sondage } }),
 
   etatCles: () => appel<EtatCles>("/cles"),
   inscrireCles: (inscription: InscriptionCles) => appel<EtatCles>("/cles/identite", json("POST", inscription)),

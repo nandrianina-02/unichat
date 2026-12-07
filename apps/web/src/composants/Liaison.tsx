@@ -3,7 +3,8 @@ import clsx from "clsx";
 import { CircleCheck, ClipboardPaste, Copy, LoaderCircle, QrCode, ScanLine, TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { estTactile } from "../lib/appui";
-import { afficherCode, estAnnulation, lireCode, messageLiaison, type FinLiaison } from "../lib/liaison";
+import { connexionFindayEnCours, oublierConnexionFinday } from "../lib/connexion-finday";
+import { afficherCode, estAnnulation, lireCode, messageLiaison, poursuivreAffichage, type DepartAffichage, type FinLiaison } from "../lib/liaison";
 import { useMessagerie } from "../lib/messagerie-react";
 import { reconnecter, reconnexionRequise } from "../lib/reconnexion";
 import { Apparition } from "./Apparition";
@@ -25,11 +26,22 @@ const MODES: Record<Mode, { libelle: string; icone: typeof QrCode }> = {
  * et l'appareil relié le lit, comme pour WhatsApp Web ; l'inverse marche
  * aussi (ordinateur sans appareil photo), et le code peut se copier-coller.
  */
-export function Liaison({ role, onFermer, onReinitialiser }: { role: RoleLiaison; onFermer: () => void; onReinitialiser?: () => void }) {
+export function Liaison({
+  role,
+  reprise,
+  onFermer,
+  onReinitialiser,
+}: {
+  role: RoleLiaison;
+  /** Navigateur connecté par QR code depuis Finday : le code a déjà été affiché et lu, la liaison reprend là où elle en était. */
+  reprise?: DepartAffichage;
+  onFermer: () => void;
+  onReinitialiser?: () => void;
+}) {
   const { messagerie } = useMessagerie();
   const [mode, setMode] = useState<Mode>(role === "receveur" ? "afficher" : "lire");
   const [essai, setEssai] = useState(0);
-  const [etape, setEtape] = useState<string | null>(null);
+  const [etape, setEtape] = useState<string | null>(reprise ? "Finday a approuvé la connexion. Réception des clés de votre compte…" : null);
   const [fin, setFin] = useState<FinLiaison | null>(null);
   const [erreur, setErreur] = useState<string | null>(null);
   const annulation = useRef<AbortController | null>(null);
@@ -46,8 +58,17 @@ export function Liaison({ role, onFermer, onReinitialiser }: { role: RoleLiaison
       if (!controleur.signal.aborted) setFin(resultat);
     } catch (e) {
       if (!estAnnulation(e) && !controleur.signal.aborted) setErreur(messageLiaison(e));
+    } finally {
+      // Succès, échec ou expiration : la trace gardée pour la reprise a fait son office.
+      if (reprise && !controleur.signal.aborted) oublierConnexionFinday();
     }
   }
+
+  useEffect(() => {
+    if (reprise) void mener((signal) => poursuivreAffichage(role, reprise, messagerie, { etape: setEtape, signal }));
+    // Une seule reprise par ouverture de la fenêtre.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   function changer(nouveau: Mode) {
     annulation.current?.abort();
@@ -62,7 +83,7 @@ export function Liaison({ role, onFermer, onReinitialiser }: { role: RoleLiaison
     void mener((signal) => lireCode(texte, role, messagerie, { etape: setEtape, signal }));
   };
 
-  const titre = role === "receveur" ? "Relier cet appareil" : "Relier un appareil";
+  const titre = reprise ? "Connexion par Finday" : role === "receveur" ? "Relier cet appareil" : "Relier un appareil";
   return (
     <Fenetre titre={titre} onFermer={onFermer}>
       {fin ? (
@@ -88,8 +109,15 @@ export function Liaison({ role, onFermer, onReinitialiser }: { role: RoleLiaison
           <p role="alert" className="mt-4 text-sm leading-relaxed text-texte">
             {erreur}
           </p>
-          <button type="button" onClick={() => changer(mode)} className="mt-6 rounded-full bg-primaire px-6 py-2 text-sm font-medium text-sur-primaire transition-colors hover:bg-primaire-fort">
-            Recommencer
+          {reprise && (
+            <p className="mt-2 text-sm leading-relaxed text-texte-2">Vous êtes connecté, mais ce navigateur n'a pas reçu les clés. Vous pourrez le relier depuis Finday ou depuis un autre appareil.</p>
+          )}
+          <button
+            type="button"
+            onClick={reprise ? onFermer : () => changer(mode)}
+            className="mt-6 rounded-full bg-primaire px-6 py-2 text-sm font-medium text-sur-primaire transition-colors hover:bg-primaire-fort"
+          >
+            {reprise ? "Fermer" : "Recommencer"}
           </button>
         </div>
       ) : etape ? (
@@ -120,7 +148,7 @@ export function Liaison({ role, onFermer, onReinitialiser }: { role: RoleLiaison
         </div>
       )}
 
-      {!fin && !etape && (
+      {!fin && !etape && !reprise && (
         <div className="mt-6 flex flex-wrap gap-2 border-t border-bordure pt-4">
           {(Object.keys(MODES) as Mode[])
             .filter((m) => m !== mode)
@@ -328,4 +356,44 @@ export function DialogueNouvellesCles({ aucunAppareil, onFermer }: { aucunAppare
       )}
     </Dialogue>
   );
+}
+
+/**
+ * Navigateur qui vient d'être connecté par Finday : si l'onglet garde une
+ * connexion de moins de cinq minutes, la fenêtre de liaison s'ouvre d'elle-même
+ * et reprend la liaison (rôle receveur). Elle attend que les clés de cet
+ * appareil soient prêtes : `messagerie.relier` s'inscrit au même trousseau, et
+ * un appareil déjà reconnu (« pret ») n'a plus rien à recevoir.
+ */
+export function RepriseFinday() {
+  const { etat } = useMessagerie();
+  const [depart, setDepart] = useState<DepartAffichage | null>(null);
+  const [ouverte, setOuverte] = useState(false);
+
+  useEffect(() => {
+    let actif = true;
+    void connexionFindayEnCours().then((d) => actif && setDepart(d));
+    return () => {
+      actif = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!depart || ouverte || etat.chiffrement === "preparation") return;
+    if (etat.chiffrement === "pret") {
+      // Ce navigateur avait déjà ses clés pour ce compte : pas de liaison à faire.
+      oublierConnexionFinday();
+      setDepart(null);
+      return;
+    }
+    setOuverte(true);
+  }, [depart, ouverte, etat.chiffrement]);
+
+  function fermer() {
+    oublierConnexionFinday();
+    setOuverte(false);
+    setDepart(null);
+  }
+
+  return <Apparition>{ouverte && depart && <Liaison role="receveur" reprise={depart} onFermer={fermer} />}</Apparition>;
 }

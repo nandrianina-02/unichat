@@ -19,6 +19,7 @@ import { Compte } from "../panneaux/Compte";
 import { Bloques } from "../panneaux/Bloques";
 import { ChoixAjoutGroupes, ChoixVisibilite, ChoixVu, Confidentialite } from "../panneaux/Confidentialite";
 import { DialogueRejoindre } from "../composants/LienGroupe";
+import { RepriseFinday } from "../composants/Liaison";
 import { invitationGroupeEnAttente, oublierInvitationGroupe } from "../lib/invitation";
 import { useRetourSysteme } from "../lib/retour";
 import { Discussions } from "../panneaux/Discussions";
@@ -398,6 +399,7 @@ export function Application() {
           </Dialogue>
         )}
       </Apparition>
+      <RepriseFinday />
     </div>
   );
 }

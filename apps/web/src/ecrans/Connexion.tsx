@@ -1,6 +1,7 @@
-import { CircleAlert, KeyRound, MonitorSmartphone, Phone, ShieldCheck, Smartphone } from "lucide-react";
+import { CircleAlert, KeyRound, MonitorSmartphone, Phone, QrCode, ShieldCheck, Smartphone } from "lucide-react";
 import { useMemo, useState } from "react";
 import { BoutonGoogle } from "../composants/BoutonGoogle";
+import { ConnexionFinday } from "../composants/ConnexionFinday";
 import { ConnexionTelephone } from "../composants/ConnexionTelephone";
 import { Cadre } from "../composants/Cadre";
 import { estAndroid, estApplication, useInstallation } from "../lib/installation";
@@ -41,7 +42,7 @@ export function Connexion({ motif }: { motif: string | null }) {
     return code ? (MESSAGES[code] ?? MESSAGES.google!) : null;
   }, [motif]);
   const invitation = invitationEnAttente();
-  const [parNumero, setParNumero] = useState(false);
+  const [methode, setMethode] = useState<"numero" | "finday" | null>(null);
 
   return (
     <Cadre>
@@ -72,8 +73,10 @@ export function Connexion({ motif }: { motif: string | null }) {
             </ol>
           </div>
           <div className="flex flex-col items-center justify-center gap-4 md:w-72 md:border-l md:border-bordure md:pl-12">
-            {parNumero ? (
-              <ConnexionTelephone onRetour={() => setParNumero(false)} />
+            {methode === "numero" ? (
+              <ConnexionTelephone onRetour={() => setMethode(null)} />
+            ) : methode === "finday" ? (
+              <ConnexionFinday onRetour={() => setMethode(null)} />
             ) : (
               <>
                 <BoutonGoogle href="/api/auth/google" />
@@ -84,10 +87,17 @@ export function Connexion({ motif }: { motif: string | null }) {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setParNumero(true)}
+                  onClick={() => setMethode("numero")}
                   className="inline-flex h-11 w-full max-w-xs items-center justify-center gap-3 rounded-full border border-bordure px-4 text-[15px] font-medium text-texte transition-colors hover:bg-survol"
                 >
                   <Phone size={18} /> Continuer avec un numéro
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMethode("finday")}
+                  className="inline-flex h-11 w-full max-w-xs items-center justify-center gap-3 rounded-full border border-bordure px-4 text-[15px] font-medium text-texte transition-colors hover:bg-survol"
+                >
+                  <QrCode size={18} /> Se connecter avec Finday
                 </button>
                 <p className="max-w-xs text-center text-xs leading-relaxed text-texte-3">
                   Inscription ou connexion : la même démarche, avec Google ou avec un code reçu par SMS.
