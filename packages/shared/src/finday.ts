@@ -136,6 +136,21 @@ export interface TableauFinday {
   commandes7j: Record<EtatCommandeFinday, number>;
 }
 
+/** Un compte qui utilise Finday, pour la liste de l'administration. */
+export interface UtilisateurFinday {
+  id: string;
+  nom: string;
+  pseudo: string | null;
+  telephone: string | null;
+  /** Appareils Finday du compte (rapport de version ou jeton de notification). */
+  appareils: number;
+  /** null : l'appareil n'a pas encore envoyé de rapport (version antérieure au rapport). */
+  versionCode: number | null;
+  versionNom: string | null;
+  syncWeb: boolean;
+  vuLe: number;
+}
+
 export interface VersionPubliee {
   versionCode: number;
   versionName: string;

@@ -93,7 +93,7 @@ export function Administration({ onFermer }: { onFermer: () => void }) {
             ))}
           {onglet === "comptes" && <Comptes ouvert={compte} onOuvrir={setCompte} />}
           {onglet === "signalements" && <Signalements onOuvrirCompte={ouvrirCompte} onTraite={() => setVersion((v) => v + 1)} />}
-          {onglet === "finday" && <Finday />}
+          {onglet === "finday" && <Finday onOuvrirCompte={ouvrirCompte} />}
           {onglet === "journal" && <Journal />}
         </div>
       </div>

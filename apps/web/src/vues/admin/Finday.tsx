@@ -1,6 +1,6 @@
 import { schemaNouvelleAnnonceFinday, type AnnonceFindayAdmin, type ConfigFinday, type NouvelleAnnonceFinday, type TableauFinday, type VersionsFinday } from "@unichat/shared";
 import clsx from "clsx";
-import { Bell, Link2, LoaderCircle, Megaphone, Send, Smartphone, Trash2 } from "lucide-react";
+import { Bell, Link2, LoaderCircle, Megaphone, Send, Smartphone, Trash2, UsersRound } from "lucide-react";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { Case } from "../../composants/Case";
 import { Interrupteur } from "../../composants/Interrupteur";
@@ -16,10 +16,11 @@ import { Apparition } from "../../composants/Apparition";
  * Le serveur ne voit aucun contenu de SMS ni d'appel : ces chiffres sont des
  * décomptes de blocs chiffrés, jamais leur contenu.
  */
-export function Finday() {
+export function Finday({ onOuvrirCompte }: { onOuvrirCompte: (id: string) => void }) {
   return (
     <div className="space-y-12 pb-12">
       <SectionTableau />
+      <SectionUtilisateurs onOuvrirCompte={onOuvrirCompte} />
       <SectionAnnonces />
       <SectionReglages />
     </div>
@@ -47,6 +48,47 @@ function SectionTableau() {
         Tableau de bord
       </Titre>
       {erreur ? <p className="text-sm text-danger">{erreur}</p> : donnees ? <Chiffres t={donnees} /> : <Attente />}
+    </section>
+  );
+}
+
+function SectionUtilisateurs({ onOuvrirCompte }: { onOuvrirCompte: (id: string) => void }) {
+  const { donnees, erreur } = useChargement(() => api.admin.finday.utilisateurs(), "finday-utilisateurs");
+  const liste = donnees?.utilisateurs;
+  return (
+    <section className="animate-rise stagger-1">
+      <Titre icone={UsersRound} detail="Comptes dont un téléphone utilise Finday. « Version inconnue » : installée avant le rapport de version, elle se signale dès sa mise à jour.">
+        Utilisateurs
+      </Titre>
+      {erreur ? (
+        <p className="text-sm text-danger">{erreur}</p>
+      ) : !liste ? (
+        <Attente />
+      ) : liste.length === 0 ? (
+        <p className="py-3 text-[14px] text-texte-2">Aucun téléphone Finday ne s'est encore signalé.</p>
+      ) : (
+        <ul className="border-t border-bordure">
+          {liste.map((u, i) => (
+            <li key={u.id} className={clsx("animate-fade border-b border-bordure", i < 6 && `stagger-${i + 1}`)}>
+              <button type="button" onClick={() => onOuvrirCompte(u.id)} className="flex w-full items-center gap-4 px-1 py-3 text-left transition-colors hover:bg-survol">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[14.5px] text-texte">
+                    {u.nom}
+                    {u.pseudo && <span className="text-texte-2"> @{u.pseudo}</span>}
+                  </p>
+                  <p className="mt-0.5 text-[12.5px] text-texte-3">
+                    {[u.telephone, `vu ${dateHeure(u.vuLe)}`, u.appareils > 1 && `${u.appareils} appareils`].filter(Boolean).join(" · ")}
+                  </p>
+                </div>
+                <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
+                  {u.syncWeb && <Pastille ton="accent">Web</Pastille>}
+                  <Pastille>{u.versionNom ?? (u.versionCode !== null ? String(u.versionCode) : "Version inconnue")}</Pastille>
+                </div>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   );
 }

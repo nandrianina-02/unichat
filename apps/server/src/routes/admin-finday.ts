@@ -11,6 +11,7 @@ import {
   notifierAnnonce,
   retirerAnnonce,
   tableauFinday,
+  utilisateursFinday,
 } from "../lib/finday";
 import type { AppEnv } from "../types";
 import { corpsJson } from "./outils";
@@ -28,6 +29,8 @@ async function administrateur(c: Context<AppEnv>): Promise<Trace["admin"]> {
 }
 
 adminFinday.get("/tableau", async (c) => c.json(await tableauFinday(c.env.DB, c.get("deps").maintenant())));
+
+adminFinday.get("/utilisateurs", async (c) => c.json({ utilisateurs: await utilisateursFinday(c.env.DB) }));
 
 adminFinday.get("/annonces", async (c) => c.json({ annonces: await annoncesAdmin(c.env.DB) }));
 

@@ -13,6 +13,7 @@ import {
   type NouvelleAnnonceFinday,
   type ReglagesFinday,
   type SuiviCommandeFinday,
+  type UtilisateurFinday,
   type TableauFinday,
   type TypeSyncFinday,
   type VersionPubliee,
@@ -366,8 +367,12 @@ export async function tableauFinday(db: D1Database, maintenant: number): Promise
   const resume = await db
     .prepare(
       `SELECT
-         (SELECT COUNT(*) FROM finday_appareils WHERE vu_le > ?1) AS appareils,
-         (SELECT COUNT(DISTINCT utilisateur_id) FROM finday_appareils WHERE vu_le > ?1) AS comptes,
+         (SELECT COUNT(*) FROM finday_appareils WHERE vu_le > ?1)
+           + (SELECT COUNT(*) FROM jetons_fcm j WHERE NOT EXISTS (SELECT 1 FROM finday_appareils a WHERE a.session_id = j.session_id)) AS appareils,
+         (SELECT COUNT(*) FROM (
+           SELECT utilisateur_id FROM finday_appareils WHERE vu_le > ?1
+           UNION SELECT utilisateur_id FROM jetons_fcm
+         )) AS comptes,
          (SELECT COUNT(DISTINCT utilisateur_id) FROM finday_appareils WHERE vu_le > ?1 AND sync_web = 1) AS comptes_sync,
          (SELECT COUNT(*) FROM finday_blocs) AS blocs,
          (SELECT COALESCE(SUM(taille), 0) FROM finday_blocs) AS octets`,
@@ -396,6 +401,46 @@ export async function tableauFinday(db: D1Database, maintenant: number): Promise
     octets: resume?.octets ?? 0,
     commandes7j,
   };
+}
+
+/**
+ * Comptes qui utilisent Finday : ceux dont un appareil a envoyé son rapport,
+ * et ceux qui n'ont qu'un jeton de notification Finday (versions antérieures
+ * au rapport). Les plus récemment vus d'abord.
+ */
+export async function utilisateursFinday(db: D1Database, limite = 300): Promise<UtilisateurFinday[]> {
+  const { results } = await db
+    .prepare(
+      `WITH f AS (
+         SELECT utilisateur_id, session_id, version_code, sync_web, vu_le FROM finday_appareils
+         UNION ALL
+         SELECT j.utilisateur_id, j.session_id, NULL, 0, j.cree_le FROM jetons_fcm j
+         WHERE NOT EXISTS (SELECT 1 FROM finday_appareils a WHERE a.session_id = j.session_id)
+       )
+       SELECT u.id, u.nom, u.pseudo, u.telephone,
+              COUNT(DISTINCT f.session_id) AS appareils,
+              MAX(f.version_code) AS version_code,
+              (SELECT a.version_nom FROM finday_appareils a WHERE a.utilisateur_id = u.id ORDER BY a.version_code DESC LIMIT 1) AS version_nom,
+              MAX(f.sync_web) AS sync_web,
+              MAX(f.vu_le) AS vu_le
+       FROM f JOIN utilisateurs u ON u.id = f.utilisateur_id
+       GROUP BY u.id
+       ORDER BY vu_le DESC
+       LIMIT ?1`,
+    )
+    .bind(limite)
+    .all<{ id: string; nom: string; pseudo: string | null; telephone: string | null; appareils: number; version_code: number | null; version_nom: string | null; sync_web: number; vu_le: number }>();
+  return results.map((l) => ({
+    id: l.id,
+    nom: l.nom,
+    pseudo: l.pseudo,
+    telephone: l.telephone,
+    appareils: l.appareils,
+    versionCode: l.version_code,
+    versionNom: l.version_nom,
+    syncWeb: l.sync_web === 1,
+    vuLe: l.vu_le,
+  }));
 }
 
 const schemaVersionPubliee = z.object({

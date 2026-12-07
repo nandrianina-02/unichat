@@ -3,6 +3,7 @@ import {
   QUOTA_BLOCS_FINDAY,
   QUOTA_OCTETS_FINDAY,
   type ActionAdmin,
+  type UtilisateurFinday,
   type AnnonceFindayAdmin,
   type ConfigFinday,
   type Moi,
@@ -40,6 +41,18 @@ async function equipe() {
 
 // Base64 « URL » sans remplissage, comme versBase64.
 const BASE64 = "QUJDREVGR0g";
+
+describe("Finday : liste des utilisateurs de l'administration", () => {
+  it("montre les comptes dont un appareil Finday s'est signalé, avec leur version", async () => {
+    const { admin, ana, bob } = await equipe();
+    await ana.appareil.appel("/api/finday/appareil", { method: "POST", json: { versionCode: 44, versionNom: "1.0.44", syncWeb: true } });
+    const { utilisateurs } = await json<{ utilisateurs: UtilisateurFinday[] }>(await admin.appareil.appel("/api/admin/finday/utilisateurs"));
+    const fiche = utilisateurs.find((u) => u.id === ana.id);
+    expect(fiche).toMatchObject({ versionCode: 44, versionNom: "1.0.44", syncWeb: true, appareils: 1 });
+    expect(utilisateurs.some((u) => u.id === bob.id)).toBe(false);
+    expect((await ana.appareil.appel("/api/admin/finday/utilisateurs")).status).toBe(404);
+  });
+});
 
 describe("Finday : configuration et appareils", () => {
   it("donne les valeurs par défaut, puis celles de l'administration", async () => {

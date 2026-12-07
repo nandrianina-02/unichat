@@ -7,6 +7,7 @@ import type {
   ReglagesFinday,
   ReponseAnnoncesFinday,
   SuiviCommandeFinday,
+  UtilisateurFinday,
   TableauFinday,
   TypeSyncFinday,
   VersionsFinday,
@@ -179,6 +180,7 @@ export const api = {
   admin: {
     finday: {
       tableau: () => appel<TableauFinday>("/admin/finday/tableau"),
+      utilisateurs: () => appel<{ utilisateurs: UtilisateurFinday[] }>("/admin/finday/utilisateurs"),
       annonces: () => appel<{ annonces: AnnonceFindayAdmin[] }>("/admin/finday/annonces"),
       creerAnnonce: (annonce: NouvelleAnnonceFinday) => appel<void>("/admin/finday/annonces", json("POST", annonce)),
       retirerAnnonce: (id: string) => appel<void>(`/admin/finday/annonces/${encodeURIComponent(id)}`, { method: "DELETE" }),
