@@ -30,6 +30,7 @@ describe("découverte des contacts (Finday)", () => {
     const t = await preparer();
     const ana = await personne(t, "ana");
     const bob = await personne(t, "bob");
+    expect((await verifier(t, ana, "033 98 765 43")).status).toBe(200);
     expect((await verifier(t, bob, "034 12 345 67")).status).toBe(200);
 
     const e = await empreinte("+261341234567");
@@ -52,9 +53,18 @@ describe("découverte des contacts (Finday)", () => {
     expect(trouves).toHaveLength(0);
   });
 
+  it("refuse un compte sans numéro vérifié : il ne servirait qu'à énumérer", async () => {
+    const t = await preparer();
+    const ana = await personne(t, "ana");
+    const e = await empreinte("+261341234567");
+    const r = await ana.appel("/api/decouverte", { method: "POST", json: { prefixes: [e.slice(0, 6)] } });
+    expect(r.status).toBe(403);
+  });
+
   it("refuse autre chose que des fragments hexadécimaux", async () => {
     const t = await preparer();
     const ana = await personne(t, "ana");
+    expect((await verifier(t, ana, "033 98 765 43")).status).toBe(200);
     const r = await ana.appel("/api/decouverte", { method: "POST", json: { prefixes: ["+261341234567"] } });
     expect(r.status).toBe(400);
   });

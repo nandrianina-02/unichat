@@ -38,7 +38,8 @@ async function equipe() {
   return { t, admin, ana, bob };
 }
 
-const BASE64 = "QUJDREVGR0g=";
+// Base64 « URL » sans remplissage, comme versBase64.
+const BASE64 = "QUJDREVGR0g";
 
 describe("Finday : configuration et appareils", () => {
   it("donne les valeurs par défaut, puis celles de l'administration", async () => {
@@ -228,7 +229,7 @@ describe("Finday : copies chiffrées", () => {
     const r = await depot(ana, "sms/nouveau");
     expect(r.status).toBe(413);
     expect((await json<{ erreur: string }>(r)).erreur).toBe("quota_finday");
-    expect((await depot(ana, "contacts/b1", "QUJDRA==")).status).toBe(200);
+    expect((await depot(ana, "contacts/b1", "QUJDRA")).status).toBe(200);
   });
 
   it("applique le quota de 20 Mio (413 quota_finday)", async () => {

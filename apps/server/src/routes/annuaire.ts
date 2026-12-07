@@ -101,6 +101,13 @@ decouverte.use("*", exigerSession);
 decouverte.post("/", async (c) => {
   const lecteur = c.get("session").utilisateur_id;
   await limiter(c, `decouverte:${lecteur}`, 10, 60 * MINUTE);
+  // Plafond du jour : sans lui, quelques comptes patients parcourent tous les préfixes
+  // et retrouvent, empreinte par empreinte, les numéros de tous les comptes trouvables.
+  await limiter(c, `decouverte-jour:${lecteur}`, 30, 24 * 60 * MINUTE);
+  const verifie = await c.env.DB.prepare("SELECT telephone FROM utilisateurs WHERE id = ?1").bind(lecteur).first<{ telephone: string | null }>();
+  // Un compte sans numéro vérifié n'a pas de répertoire téléphonique à comparer :
+  // il ne servirait qu'à multiplier les comptes d'énumération (un compte Google se crée vite).
+  if (!verifie?.telephone) throw refus.interdit("Ajoutez et vérifiez votre numéro pour retrouver vos contacts.");
   await limiter(c, `decouverte-ip:${ip(c)}`, 30, 60 * MINUTE);
   const { prefixes } = await corpsJson(c, schemaDecouverte);
   return c.json<ReponseDecouverte>({ trouves: await decouvrir(c.env.DB, [...new Set(prefixes)], lecteur) });

@@ -268,7 +268,7 @@ export class DepotFinday {
   async envoyer(adresses: string[], texte: string): Promise<{ id: string; creeLe: number }> {
     const id = crypto.randomUUID();
     const creeLe = Date.now();
-    const donnees = await chiffrerCommande(await this.cle, id, { v: 1, type: "sms", a: adresses, t: texte });
+    const donnees = await chiffrerCommande(await this.cle, id, { v: 1, type: "sms", a: adresses, t: texte, d: Date.now() });
     await api.finday.creerCommande(id, donnees);
     return { id, creeLe };
   }

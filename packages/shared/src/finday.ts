@@ -19,7 +19,8 @@ export const DUREE_COMMANDE_FINDAY = 24 * 60 * 60 * 1000;
 /** Sujet Firebase des annonces à tous : un seul envoi, quel que soit le nombre d'appareils. */
 export const SUJET_ANNONCES_FINDAY = "finday-annonces";
 
-const base64 = z.string().regex(/^[A-Za-z0-9+/]+={0,2}$/);
+// Base64 « URL » sans remplissage : la forme que produit versBase64, sur le web comme dans Finday.
+const base64 = z.string().regex(/^[A-Za-z0-9_-]+$/);
 
 export const schemaTypeSyncFinday = z.enum(TYPES_SYNC_FINDAY);
 export const schemaBlocFinday = z.string().regex(MOTIF_BLOC_FINDAY);

@@ -43,7 +43,8 @@ paramètres). Un appareil qui n'a pas l'identité (chiffrement « à relier ») 
 peut ni lire ni écrire : il doit d'abord être relié par QR code.
 
 Chiffrement d'un bloc et d'une commande : `sceller` (AES-256-GCM, nonce de
-12 octets aléatoire placé devant), puis base64 standard (`versBase64`).
+12 octets aléatoire placé devant), puis `versBase64` (base64 « URL » sans
+remplissage : `A-Z a-z 0-9 - _`).
 
 | Objet | Données associées (`associe`, UTF-8) |
 |---|---|
@@ -57,10 +58,13 @@ Les données associées lient le contenu à sa place : le serveur ne peut pas
 ## 3. Contenu des blocs (JSON clair, avant chiffrement)
 
 Identifiant de conversation `c` : les 16 premiers caractères hexadécimaux du
-SHA-256 de la liste triée des adresses normalisées jointes par `,`
-(numéro malgache sous la forme `+2613XXXXXXXX`, sinon l'adresse telle
-quelle, par exemple un expéditeur alphanumérique « Airtel »). Il est opaque
-pour le serveur.
+HMAC-SHA256, sous `cleConversation = deriver(cleSync, 32 octets nuls,
+"Finday-conversation-v1", 32)`, de la liste triée des adresses normalisées
+jointes par `,` (numéro malgache sous la forme `+2613XXXXXXXX`, sinon
+l'adresse telle quelle, par exemple un expéditeur alphanumérique « Airtel »).
+Une empreinte sans clé ne suffirait pas : les numéros malgaches sont assez
+peu nombreux pour être tous essayés, et le serveur retrouverait les
+correspondants. Seul Finday calcule `c` ; le web le lit dans l'index.
 
 ### type `sms`
 
@@ -117,8 +121,17 @@ bloc mensuel en `<c>-<AAAAMM>-2`, `-3`…
 Contenu clair d'une commande d'envoi :
 
 ```json
-{ "v": 1, "type": "sms", "a": ["+261341234567"], "t": "Texte du message" }
+{ "v": 1, "type": "sms", "a": ["+261341234567"], "t": "Texte du message", "d": 1733500000000 }
 ```
+
+`d` : date de création en millisecondes, chiffrée avec le reste. Le téléphone
+refuse une commande dont `d` a plus de 24 heures ou est dans le futur de plus
+de 5 minutes : un serveur compromis ne peut pas faire rejouer une ancienne
+commande en annonçant une fausse date `creeLe`. Le téléphone garde les
+identifiants exécutés plus longtemps que cette validité.
+
+Chaque SMS envoyé sur commande du web est signalé par une notification sur
+le téléphone, qui mène à la liste des appareils connectés.
 
 Déroulé :
 1. Le web tire `id` (UUID v4), chiffre, `POST /api/finday/commandes`.
@@ -234,8 +247,10 @@ Nouvelles actions d'administration : `finday_annonce`, `finday_annonce_retiree`,
   du dépôt n'est plus lu).
 - Réglage « Finday sur le web » (Paramètres > Messagerie Internet) :
   interrupteur de synchronisation, « Relier un navigateur » (Finday lit le
-  QR code affiché par UniChat web et donne l'identité, rôle donneur),
-  « Effacer les copies du serveur ».
+  QR code affiché par UniChat web et donne l'identité, rôle donneur, après
+  un avertissement : ne lire que le code affiché sur son propre écran),
+  liste des appareils connectés avec déconnexion (`GET /api/sessions`,
+  `DELETE /api/sessions/:id`), « Effacer les copies du serveur ».
 
 ## 8. UniChat web
 

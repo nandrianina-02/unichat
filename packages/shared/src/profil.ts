@@ -47,13 +47,19 @@ export const schemaPseudo = z
   .regex(/^[a-z][a-z0-9._]*$/, "Lettres, chiffres, point ou tiret bas, en commençant par une lettre.")
   .refine((p) => !p.includes(".."), "Pas deux points à la suite.")
   .refine((p) => !p.endsWith("."), "Le nom d'utilisateur ne peut pas finir par un point.")
-  .refine((p) => !PSEUDOS_RESERVES.has(p), "Ce nom d'utilisateur est réservé.");
+  .refine((p) => !PSEUDOS_RESERVES.has(p), "Ce nom d'utilisateur est réservé.")
+  // Préfixe réservé : un compte « @finday_support » se ferait passer pour l'agent officiel de Finday.
+  .refine((p) => !p.startsWith("finday"), "Ce nom d'utilisateur est réservé.");
+
+/** Noms affichés réservés aux expéditeurs officiels (comparés sans casse ni espaces). */
+const NOMS_RESERVES = new Set(["finday", "unichat", "findayofficiel", "unichatofficiel"]);
 
 export const schemaNom = z
   .string()
   .trim()
   .min(1, "Indiquez votre nom.")
-  .max(LIMITES.nom, `${LIMITES.nom} caractères au maximum.`);
+  .max(LIMITES.nom, `${LIMITES.nom} caractères au maximum.`)
+  .refine((n) => !NOMS_RESERVES.has(n.toLowerCase().replace(/[\s._-]/g, "")), "Ce nom est réservé.");
 
 export const schemaInfos = z.string().trim().max(LIMITES.infos, `${LIMITES.infos} caractères au maximum.`);
 
