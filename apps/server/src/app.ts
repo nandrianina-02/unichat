@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { publicationFinday } from "./routes/publication-finday";
 import { secureHeaders } from "hono/secure-headers";
 import { Refus } from "./lib/erreurs";
 import { contacts, decouverte, personnes, recherche } from "./routes/annuaire";
@@ -55,6 +56,7 @@ export function creerApp(remplacements: Partial<Dependances> = {}) {
   app.route("/api/push", push);
   app.route("/api/cles", cles);
   app.route("/api/finday", finday);
+  app.route("/api/finday-publication", publicationFinday);
   app.route("/api/admin", admin);
 
   // Lien entre le site et l'application Android : sans lui, elle s'ouvrirait

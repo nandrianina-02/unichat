@@ -22,6 +22,8 @@ export interface Bindings {
   MESS?: Fetcher;
   /** Compte de service Firebase (JSON de la console Firebase, secret) : notifications de l'application Finday. */
   FCM_COMPTE_SERVICE?: string;
+  /** Clé partagée avec la CI de Finday : réveil des téléphones à la publication d'une version (secret). */
+  FINDAY_PUBLICATION_CLE?: string;
   /** Comptes d'administration : identifiants UniChat séparés par des virgules (secret). */
   ADMINS?: string;
 }

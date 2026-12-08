@@ -44,6 +44,20 @@ async function equipe() {
 // Base64 « URL » sans remplissage, comme versBase64.
 const BASE64 = "QUJDREVGR0g";
 
+describe("Finday : réveil à la publication d'une version", () => {
+  it("n'existe pas sans la bonne clé, répond 204 avec elle", async () => {
+    const t = await preparer();
+    const publier = (cle?: string) =>
+      t.requete("/api/finday-publication", { method: "POST", headers: cle ? { Authorization: `Bearer ${cle}` } : {} });
+    expect((await publier("nimporte")).status).toBe(404);
+    t.environnement.FINDAY_PUBLICATION_CLE = "cle-ci-essai";
+    expect((await publier()).status).toBe(404);
+    expect((await publier("mauvaise")).status).toBe(404);
+    // Sans compte de service Firebase dans l'environnement de test : rien n'est envoyé, sans erreur.
+    expect((await publier("cle-ci-essai")).status).toBe(204);
+  });
+});
+
 describe("Finday : liste des utilisateurs de l'administration", () => {
   it("montre les comptes dont un appareil Finday s'est signalé, avec leur version", async () => {
     const { admin, ana, bob } = await equipe();
