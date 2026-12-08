@@ -80,20 +80,24 @@ async function jetonAcces(compte: CompteService, recuperer: typeof fetch, mainte
   return json.access_token;
 }
 
-/** Corps commun des envois : priorité haute pour réveiller le téléphone en veille, expiration après un jour. */
+/** Durée de vie par défaut d'un message : un jour. Un appel entrant la réduit (60 s, docs/FINDAY.md §12) : sonner une minute après coup n'a pas de sens. */
+export const DUREE_VIE_FCM_DEFAUT = 86400;
+
+/** Corps commun des envois : priorité haute pour réveiller le téléphone en veille. */
 async function poster(
   compte: CompteService,
   destinataire: { token: string } | { topic: string },
   donnees: Record<string, string>,
   recuperer: typeof fetch,
   maintenant: number,
+  dureeVieSecondes: number,
 ): Promise<Response> {
   const acces = await jetonAcces(compte, recuperer, maintenant);
   return recuperer(`https://fcm.googleapis.com/v1/projects/${compte.project_id}/messages:send`, {
     method: "POST",
     headers: { Authorization: `Bearer ${acces}`, "Content-Type": "application/json" },
     body: JSON.stringify({
-      message: { ...destinataire, data: donnees, android: { priority: "HIGH", ttl: "86400s" } },
+      message: { ...destinataire, data: donnees, android: { priority: "HIGH", ttl: `${dureeVieSecondes}s` } },
     }),
   });
 }
@@ -108,8 +112,9 @@ export async function envoyerFcm(
   donnees: Record<string, string>,
   recuperer: typeof fetch,
   maintenant: number,
+  dureeVieSecondes: number = DUREE_VIE_FCM_DEFAUT,
 ): Promise<{ jetonMort: boolean }> {
-  const reponse = await poster(compte, { token: jeton }, donnees, recuperer, maintenant);
+  const reponse = await poster(compte, { token: jeton }, donnees, recuperer, maintenant, dureeVieSecondes);
   if (reponse.ok) return { jetonMort: false };
   const texte = await reponse.text().catch(() => "");
   return { jetonMort: reponse.status === 404 || texte.includes("UNREGISTERED") };
@@ -126,8 +131,9 @@ export async function envoyerFcmSujet(
   donnees: Record<string, string>,
   recuperer: typeof fetch,
   maintenant: number,
+  dureeVieSecondes: number = DUREE_VIE_FCM_DEFAUT,
 ): Promise<boolean> {
-  const reponse = await poster(compte, { topic: sujet }, donnees, recuperer, maintenant);
+  const reponse = await poster(compte, { topic: sujet }, donnees, recuperer, maintenant, dureeVieSecondes);
   if (!reponse.ok) await reponse.text().catch(() => "");
   return reponse.ok;
 }

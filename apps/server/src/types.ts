@@ -26,6 +26,9 @@ export interface Bindings {
   FINDAY_PUBLICATION_CLE?: string;
   /** Comptes d'administration : identifiants UniChat séparés par des virgules (secret). */
   ADMINS?: string;
+  /** Cloudflare Realtime TURN : identifiant de la clé TURN et son jeton (secrets) ; sans eux, STUN seul (docs/FINDAY.md §12). */
+  CLOUDFLARE_TURN_CLE_ID?: string;
+  CLOUDFLARE_TURN_JETON?: string;
 }
 
 /**

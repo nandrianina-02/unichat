@@ -337,6 +337,9 @@ export class Chiffreur {
     try {
       const ouvert = c.ouvrir(resultat.clair.slice(0, 32), c.depuisBase64(e.corps), c.texteVersOctets(associeContenu(e.id, e.conversation, e.de)));
       const brutContenu = JSON.parse(c.octetsVersTexte(ouvert)) as unknown;
+      // Signalisation d'un appel vocal (docs/FINDAY.md §12) : réservée à Finday, jamais montrée ici.
+      // Écartée avant la validation, sinon elle deviendrait une bulle « illisible », un aperçu et un non-lu.
+      if (typeof brutContenu === "object" && brutContenu !== null && (brutContenu as { t?: unknown }).t === "appel") return { type: "ignore" };
       if (e.genre === "message") {
         const lu = schemaContenuMessage.safeParse(brutContenu);
         return lu.success ? { type: "message", contenu: lu.data } : { type: "illisible" };

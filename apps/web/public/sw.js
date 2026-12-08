@@ -119,6 +119,8 @@ self.addEventListener("push", (e) => {
       // Message chiffré : déchiffré ici même, sans que le serveur l'ait lu.
       if (donnees.chiffre && typeof self.dechiffrerNotification === "function") {
         const texte = await self.dechiffrerNotification(donnees).catch(() => null);
+        // Signalisation d'appel vocal (docs/FINDAY.md §12) : rien à montrer dans UniChat web.
+        if (texte === false) return;
         if (texte) {
           const groupe = String(donnees.conversation || "").startsWith("g:");
           corps = (groupe && donnees.auteur ? `${donnees.auteur} : ${texte}` : texte).slice(0, 200);

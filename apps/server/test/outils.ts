@@ -242,10 +242,19 @@ export async function preparer(options: { stockage?: boolean; sms?: boolean } = 
   const google = await creerGoogleFaux();
   const karaks = creerKaraksFaux(env.KARAKS_STORAGE_URL!);
   const mess = creerMessFaux(env.MESS_URL!);
+  const turn = { mode: "ok" as "ok" | "echec", appels: [] as { url: string; autorisation: string | null; corps: string }[] };
   let maintenant = Date.now();
   mess.options.horloge = () => maintenant;
   const recuperer: typeof fetch = async (entree, init) => {
     const url = typeof entree === "string" ? entree : entree instanceof URL ? entree.href : entree.url;
+    if (url.startsWith("https://rtc.live.cloudflare.com/")) {
+      turn.appels.push({ url, autorisation: new Headers(init?.headers).get("Authorization"), corps: String(init?.body) });
+      if (turn.mode === "echec") return new Response("erreur", { status: 500 });
+      return Response.json(
+        { iceServers: [{ urls: ["stun:stun.cloudflare.com:3478"] }, { urls: ["turn:turn.cloudflare.com:3478?transport=udp"], username: "u-essai", credential: "c-essai" }] },
+        { status: 201 },
+      );
+    }
     return (await karaks.recuperer(url, init)) ?? (await mess.recuperer(url, init)) ?? google.recuperer(entree, init);
   };
   const app = creerApp({ recuperer, maintenant: () => maintenant });
@@ -363,6 +372,7 @@ export async function preparer(options: { stockage?: boolean; sms?: boolean } = 
   return {
     app,
     google,
+    turn,
     karaks,
     mess,
     recuperer,

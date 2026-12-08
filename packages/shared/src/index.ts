@@ -1,4 +1,5 @@
 export * from "./admin";
+export * from "./appels";
 export * from "./cles";
 export * from "./connexion-qr";
 export * from "./connexion";

@@ -7,6 +7,7 @@ import { contacts, decouverte, personnes, recherche } from "./routes/annuaire";
 import { admin } from "./routes/admin";
 import { apercu } from "./routes/apercu";
 import { appareils } from "./routes/appareils";
+import { appels } from "./routes/appels";
 import { auth } from "./routes/auth";
 import { cles } from "./routes/cles";
 import { finday } from "./routes/finday";
@@ -56,6 +57,7 @@ export function creerApp(remplacements: Partial<Dependances> = {}) {
   app.route("/api/invitations", invitations);
   app.route("/api/push", push);
   app.route("/api/cles", cles);
+  app.route("/api/appels", appels);
   app.route("/api/finday", finday);
   app.route("/api/finday-publication", publicationFinday);
   // Hors de /api/finday, qui exige une session : le dépôt des plantages est anonyme.

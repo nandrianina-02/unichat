@@ -47,7 +47,7 @@ function lire<T>(db: IDBDatabase, magasin: string, cle: string): Promise<T | und
 
 type Range = Parameters<typeof resumeMessage>[0];
 
-async function texteDuMessage(donnees: ContenuNotification): Promise<string | null> {
+async function texteDuMessage(donnees: ContenuNotification): Promise<string | null | false> {
   const c = donnees.chiffre;
   if (!c || !donnees.pour) return null;
   const db = await ouvrirBase(`unichat-${donnees.pour}`);
@@ -75,7 +75,10 @@ async function texteDuMessage(donnees: ContenuNotification): Promise<string | nu
     });
     if (octetsVersTexte(clair.slice(32)) !== c.id) return null;
     const ouvert = ouvrir(clair.slice(0, 32), depuisBase64(c.corps), texteVersOctets(associeContenu(c.id, c.conversation, c.de)));
-    const contenu = schemaContenuMessage.safeParse(JSON.parse(octetsVersTexte(ouvert)));
+    const brutContenu = JSON.parse(octetsVersTexte(ouvert)) as unknown;
+    // Signalisation d'un appel vocal (docs/FINDAY.md §12) : jamais de notification ordinaire ici.
+    if (typeof brutContenu === "object" && brutContenu !== null && (brutContenu as { t?: unknown }).t === "appel") return false;
+    const contenu = schemaContenuMessage.safeParse(brutContenu);
     return contenu.success ? resumeMessage(contenu.data) : null;
   } catch {
     return null;
@@ -84,8 +87,8 @@ async function texteDuMessage(donnees: ContenuNotification): Promise<string | nu
   }
 }
 
-/** Texte d'un message chiffré joint à une notification, ou null : la notification garde alors son texte générique. */
-async function dechiffrerNotification(donnees: ContenuNotification): Promise<string | null> {
+/** Texte d'un message chiffré joint à une notification, null : la notification garde son texte générique, false : message d'appel, aucune notification. */
+async function dechiffrerNotification(donnees: ContenuNotification): Promise<string | null | false> {
   const tache = () => texteDuMessage(donnees);
   // Lecture partagée : on attend qu'un onglet ait fini de faire avancer une session.
   return navigator.locks && donnees.pour ? await navigator.locks.request(`unichat-cles-${donnees.pour}`, { mode: "shared" }, tache) : tache();

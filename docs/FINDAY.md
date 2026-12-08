@@ -410,3 +410,67 @@ Confidentialité). Anonymes : ni compte, ni numéro, ni texte.
 - Nettoyage dans la tâche planifiée (`nettoyerPlantages`) : 30 jours, puis les
   plus anciens au-delà de 5 000 lignes.
 - Administration : `GET /api/admin/finday/plantages`, 100 groupes au plus.
+
+## 12. Appels voix par Internet (Finday)
+
+Étude complète : `docs/APPELS_INTERNET.md` du dépôt Finday. Appels 1-à-1
+entre comptes, WebRTC (libwebrtc via `io.getstream:stream-webrtc-android`),
+voix Opus, chiffrés de bout en bout par DTLS-SRTP.
+
+### Lot 1 (application ouverte)
+
+- **Serveurs ICE** : `GET /api/appels/ice` (session) →
+  `{ iceServers: [{ urls: string[], username?: string, credential?: string }], expireLe }`.
+  Le serveur demande des identifiants TURN temporaires (1 h) à Cloudflare Realtime
+  avec les secrets `CLOUDFLARE_TURN_CLE_ID` et `CLOUDFLARE_TURN_JETON` ; sans eux,
+  seulement `stun:stun.cloudflare.com:3478` (les appels derrière un NAT d'opérateur
+  échoueront alors). Limite : 60 demandes par heure et par compte.
+- **Signalisation** : par la messagerie chiffrée de bout en bout existante, sous la
+  forme de messages de type `appel` qui ne s'affichent pas dans les conversations :
+  `{ t: "appel", appel: <uuid>, phase, date, sdp?, candidat? }` avec `phase` ∈
+  `offre` (sdp), `reponse` (sdp), `ice` (candidat : `{ sdpMid, sdpMLineIndex, candidate }`),
+  `sonne`, `refus`, `occupe`, `fin`, `annule`. Le serveur ne voit que des enveloppes
+  chiffrées : il ne peut pas substituer l'empreinte DTLS contenue dans le SDP.
+  Une `offre` de plus de 45 s est ignorée à la réception (appel manqué).
+- **Clients** : Finday et le web ignorent tout message `t: "appel"` dans l'affichage
+  des conversations, les aperçus, les non-lus et les notifications ordinaires.
+
+### Réalisation du lot 1
+
+- **Route** : `GET /api/appels/ice` (`apps/server/src/routes/appels.ts`, logique dans
+  `src/lib/appels.ts`, schéma `schemaReponseIce` dans `packages/shared/src/appels.ts`).
+  Session obligatoire ; 60 demandes par heure et par compte (compteur `limites`).
+- **Appel à Cloudflare** (page « Generate credentials » de Cloudflare Realtime TURN,
+  https://developers.cloudflare.com/realtime/turn/generate-credentials/) :
+  `POST https://rtc.live.cloudflare.com/v1/turn/keys/{CLOUDFLARE_TURN_CLE_ID}/credentials/generate-ice-servers`,
+  en-têtes `Authorization: Bearer {CLOUDFLARE_TURN_JETON}` et `Content-Type: application/json`,
+  corps `{ "ttl": 3600 }` (secondes). Réponse 201 `{ iceServers: [{ urls }, { urls, username, credential }] }`,
+  renvoyée telle quelle (validée par zod) avec `expireLe` = maintenant + 1 h.
+  L'ancienne route `credentials/generate` (objet unique) n'est pas utilisée.
+- **Repli** : sans secrets, ou si Cloudflare répond autre chose que 2xx, un corps invalide ou ne
+  répond pas, la réponse est `[{ urls: ["stun:stun.cloudflare.com:3478"] }]`, sans erreur. Aucun
+  identifiant TURN ni aucun SDP n'est journalisé. Le `fetch` passe par `deps.recuperer`.
+- **Firebase** : `envoyerFcm` et `envoyerFcmSujet` (`lib/fcm.ts`) acceptent une durée de vie en
+  secondes, par défaut `DUREE_VIE_FCM_DEFAUT` (86 400). Le lot 2 passera 60 pour un appel.
+- **Web** : un contenu déchiffré `{ t: "appel" }` est écarté avant toute validation, à deux endroits :
+  `lib/chiffrement.ts` (`dechiffrerUne` renvoie `ignore` : ni bulle, ni aperçu, ni non-lu, ni
+  « message illisible ») et `sw/dechiffrement.ts` + `public/sw.js` (aucune notification Web Push).
+  Finday web partage ce pipeline.
+
+### Mise en service (administrateur)
+
+1. Tableau de bord Cloudflare, Realtime, TURN : créer une clé TURN. Noter son identifiant
+   (« TURN Key ID ») et son jeton d'API (« API Token », affiché une seule fois).
+2. Depuis `apps/server` :
+   ```
+   npx wrangler secret put CLOUDFLARE_TURN_CLE_ID
+   npx wrangler secret put CLOUDFLARE_TURN_JETON
+   ```
+3. Vérifier : `GET /api/appels/ice` connecté doit renvoyer une entrée avec `username` et `credential`.
+   Tant que les secrets manquent, seul STUN est servi.
+
+### Lots suivants
+
+Lot 2 : sonnerie application fermée (FCM haute priorité, durée de vie courte,
+notification d'appel plein écran, Core-Telecom). Lot 3 : consolidation (changement
+de réseau, Bluetooth et haut-parleur, journal d'appels, appels manqués, occupé).
