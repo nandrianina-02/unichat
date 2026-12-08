@@ -9,6 +9,7 @@ import {
   ecrireReglages,
   lireConfig,
   notifierAnnonce,
+  plantagesAdmin,
   retirerAnnonce,
   tableauFinday,
   utilisateursFinday,
@@ -105,3 +106,5 @@ adminFinday.put("/reglages", async (c) => {
   }).run();
   return c.json(config);
 });
+
+adminFinday.get("/plantages", async (c) => c.json({ groupes: await plantagesAdmin(c.env.DB, c.get("deps").maintenant()) }));

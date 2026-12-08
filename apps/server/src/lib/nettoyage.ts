@@ -1,6 +1,6 @@
 import { APPAREIL_INACTIF } from "@unichat/shared";
 import { synchroniserEmpreintes } from "./decouverte";
-import { expirerCommandes } from "./finday";
+import { expirerCommandes, nettoyerPlantages } from "./finday";
 import type { Bindings } from "../types";
 import { abandonnerEnvoi, supprimerFichier, type ConfigKaraks } from "./karaks";
 
@@ -42,6 +42,7 @@ export async function nettoyer(env: Bindings, maintenant: number, recuperer: typ
   ]);
   // Commandes d'envoi de SMS restées sans réponse du téléphone depuis plus de 24 h.
   await expirerCommandes(db, maintenant);
+  await nettoyerPlantages(db, maintenant);
   await nettoyerMedias(env, maintenant, recuperer);
   // Empreintes des numéros pour la découverte par Finday : rattrapage par petits lots.
   await synchroniserEmpreintes(db, 20);

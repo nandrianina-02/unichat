@@ -1,6 +1,6 @@
-import { ALERTE_ECRITURES_JOUR_FINDAY, schemaNouvelleAnnonceFinday, type AnnonceFindayAdmin, type ConfigFinday, type NouvelleAnnonceFinday, type TableauFinday, type VersionsFinday } from "@unichat/shared";
+import { ALERTE_ECRITURES_JOUR_FINDAY, schemaNouvelleAnnonceFinday, type AnnonceFindayAdmin, type ConfigFinday, type GroupePlantageFinday, type NouvelleAnnonceFinday, type TableauFinday, type VersionsFinday } from "@unichat/shared";
 import clsx from "clsx";
-import { Bell, Database, Link2, LoaderCircle, Megaphone, Send, Smartphone, Trash2, TriangleAlert, UsersRound } from "lucide-react";
+import { Bell, Bug, ChevronDown, ChevronUp, Database, Link2, LoaderCircle, Megaphone, Send, Smartphone, Trash2, TriangleAlert, UsersRound } from "lucide-react";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { Case } from "../../composants/Case";
 import { Interrupteur } from "../../composants/Interrupteur";
@@ -22,6 +22,7 @@ export function Finday({ onOuvrirCompte }: { onOuvrirCompte: (id: string) => voi
       <SectionTableau />
       <SectionUtilisateurs onOuvrirCompte={onOuvrirCompte} />
       <SectionAnnonces />
+      <SectionPlantages />
       <SectionReglages />
     </div>
   );
@@ -570,6 +571,63 @@ function LigneInterrupteur({ titre, detail, actif, desactive, onChange }: { titr
         <p className="mt-0.5 text-[13px] leading-snug text-texte-2">{detail}</p>
       </div>
       <Interrupteur actif={actif} onChange={onChange} libelle={titre} desactive={desactive} />
+    </li>
+  );
+}
+
+// --- Plantages ----------------------------------------------------------------------------
+
+/**
+ * Rapports de plantage facultatifs et anonymes (docs/FINDAY.md §11), regroupés
+ * par empreinte de trace : un même bogue vu cent fois est une ligne, pas cent.
+ */
+function SectionPlantages() {
+  const { donnees, erreur } = useChargement(() => api.admin.finday.plantages(), "finday-plantages");
+  const groupes = donnees?.groupes;
+  return (
+    <section className="animate-rise stagger-2">
+      <Titre icone={Bug} detail="Plantages des 7 derniers jours, envoyés par les téléphones qui ont activé les rapports. Aucun compte, aucun numéro : seulement la pile d'appels.">
+        Plantages
+      </Titre>
+      {erreur ? (
+        <p className="text-sm text-danger">{erreur}</p>
+      ) : !groupes ? (
+        <Attente />
+      ) : groupes.length === 0 ? (
+        <p className="animate-fade py-3 text-[14px] text-texte-2">Aucun plantage signalé cette semaine.</p>
+      ) : (
+        <ul className="border-t border-bordure">
+          {groupes.map((g, i) => (
+            <LignePlantage key={g.empreinte} groupe={g} className={i < 6 ? `animate-fade stagger-${i + 1}` : "animate-fade"} />
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function LignePlantage({ groupe: g, className }: { groupe: GroupePlantageFinday; className?: string }) {
+  const [ouvert, setOuvert] = useState(false);
+  // Première ligne de la pile : le nom de l'exception, le plus parlant pour reconnaître un bogue.
+  const titre = g.trace.split("\n", 1)[0] || "Plantage sans titre";
+  return (
+    <li className={clsx("border-b border-bordure", className)}>
+      <button
+        type="button"
+        onClick={() => setOuvert((o) => !o)}
+        aria-expanded={ouvert}
+        className="flex w-full items-center gap-4 px-1 py-3 text-left transition-colors hover:bg-survol"
+      >
+        <span className="w-14 shrink-0 text-[20px] leading-tight font-semibold text-texte tabular-nums">{nombre(g.nombre)}</span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-mono text-[13px] text-texte">{titre}</span>
+          <span className="mt-0.5 block text-[12.5px] text-texte-3">
+            {[`dernier ${dateHeure(g.dernier)}`, `versions ${g.versions.join(", ")}`, g.appareils.join(", ")].join(" · ")}
+          </span>
+        </span>
+        {ouvert ? <ChevronUp size={18} className="shrink-0 text-texte-2" aria-hidden="true" /> : <ChevronDown size={18} className="shrink-0 text-texte-2" aria-hidden="true" />}
+      </button>
+      {ouvert && <pre className="animate-fade mb-3 max-h-96 overflow-auto rounded-lg bg-champ p-3 font-mono text-[12px] leading-relaxed whitespace-pre text-texte">{g.trace}</pre>}
     </li>
   );
 }

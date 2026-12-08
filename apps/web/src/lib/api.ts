@@ -6,6 +6,7 @@ import type {
   NouvelleAnnonceFinday,
   ReglagesFinday,
   ReponseAnnoncesFinday,
+  ReponsePlantagesFinday,
   SuiviCommandeFinday,
   UtilisateurFinday,
   TableauFinday,
@@ -189,6 +190,7 @@ export const api = {
     finday: {
       tableau: () => appel<TableauFinday>("/admin/finday/tableau"),
       utilisateurs: () => appel<{ utilisateurs: UtilisateurFinday[] }>("/admin/finday/utilisateurs"),
+      plantages: () => appel<ReponsePlantagesFinday>("/admin/finday/plantages"),
       annonces: () => appel<{ annonces: AnnonceFindayAdmin[] }>("/admin/finday/annonces"),
       creerAnnonce: (annonce: NouvelleAnnonceFinday) => appel<void>("/admin/finday/annonces", json("POST", annonce)),
       retirerAnnonce: (id: string) => appel<void>(`/admin/finday/annonces/${encodeURIComponent(id)}`, { method: "DELETE" }),

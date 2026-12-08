@@ -1,12 +1,24 @@
 import { Hono } from "hono";
-import { LIMITES, lireRecherche, schemaAjoutContact, schemaDecouverte, type ReponseDecouverte, type Visibilite } from "@unichat/shared";
+import {
+  LIMITES,
+  PLAFOND_REVELES_JOUR,
+  PLAFOND_REVELES_JOUR_SANS_NUMERO,
+  lireRecherche,
+  schemaAjoutContact,
+  schemaDecouverte,
+  type ReponseDecouverte,
+  type Visibilite,
+} from "@unichat/shared";
 import { decouvrir } from "../lib/decouverte";
 import { refus } from "../lib/erreurs";
 import { versOctets } from "../lib/images";
+import { consommer, restant } from "../lib/limites";
 import { carte, contactsDe, rechercher, visible } from "../lib/profils";
 import type { AppEnv } from "../types";
 import { exigerSession } from "./garde";
 import { MINUTE, corpsJson, ip, limiter } from "./outils";
+
+const JOUR = 24 * 60 * MINUTE;
 
 export const recherche = new Hono<AppEnv>();
 recherche.use("*", exigerSession);
@@ -111,5 +123,21 @@ decouverte.post("/", async (c) => {
   if (!verifie?.telephone) await limiter(c, `decouverte-jour-sans-numero:${lecteur}`, 12, 24 * 60 * MINUTE);
   await limiter(c, `decouverte-ip:${ip(c)}`, 30, 60 * MINUTE);
   const { prefixes } = await corpsJson(c, schemaDecouverte);
-  return c.json<ReponseDecouverte>({ trouves: await decouvrir(c.env.DB, [...new Set(prefixes)], lecteur) });
+
+  // Plafond de comptes RÉVÉLÉS par jour : les limites ci-dessus bornent les demandes, pas ce
+  // qu'elles ramènent ; or un balayage patient de l'annuaire se mesure en comptes obtenus.
+  // Au-delà, on ne renvoie plus de nouveau compte (réponse vide plutôt qu'une liste « déjà
+  // vue » : il faudrait mémoriser qui a vu quoi, soit une écriture D1 par compte révélé).
+  // Un compte déjà révélé le même jour compte de nouveau s'il est redemandé : c'est voulu,
+  // le plafond reste une borne simple et sûre. Lecture du compteur sans écriture, puis une
+  // seule écriture pour l'ensemble des comptes rendus.
+  const plafond = verifie?.telephone ? PLAFOND_REVELES_JOUR : PLAFOND_REVELES_JOUR_SANS_NUMERO;
+  const cle = `decouverte-reveles:${lecteur}`;
+  const maintenant = c.get("deps").maintenant();
+  const reste = await restant(c.env.DB, cle, plafond, JOUR, maintenant);
+  const tous = reste > 0 ? await decouvrir(c.env.DB, [...new Set(prefixes)], lecteur) : [];
+  const trouves = tous.slice(0, reste);
+  await consommer(c.env.DB, cle, trouves.length, JOUR, maintenant);
+  const coupe = reste === 0 || tous.length > reste;
+  return c.json<ReponseDecouverte>(coupe ? { trouves, plafondAtteint: true } : { trouves });
 });

@@ -104,6 +104,43 @@ export interface SuiviCommandeFinday {
 
 export const schemaResultatCommandeFinday = z.object({ etat: z.enum(["faite", "echec"]) }).strict();
 
+// --- Rapports de plantage (docs/FINDAY.md §11) --------------------------------------
+
+/** Trace de pile : 16 Kio au plus (en caractères ; Finday n'envoie que de l'ASCII). */
+export const TAILLE_MAX_TRACE_PLANTAGE = 16 * 1024;
+/** Conservation côté serveur : 30 jours, 5 000 rapports au plus. */
+export const DUREE_PLANTAGES_FINDAY = 30 * 24 * 60 * 60 * 1000;
+export const MAX_PLANTAGES_FINDAY = 5000;
+
+export const schemaPlantageFinday = z
+  .object({
+    id: z.string().uuid(),
+    /** Date du plantage côté téléphone, en millisecondes ; le serveur date la réception lui-même. */
+    date: z.number().int().min(0).max(8_640_000_000_000_000),
+    versionCode: z.number().int().min(0).max(100_000_000),
+    versionNom: z.string().min(1).max(40),
+    appareil: z.string().min(1).max(100),
+    android: z.number().int().min(1).max(1000),
+    trace: z.string().min(1).max(TAILLE_MAX_TRACE_PLANTAGE),
+  })
+  .strict();
+export type PlantageFinday = z.infer<typeof schemaPlantageFinday>;
+
+/** Plantages identiques (même empreinte de trace), sur 7 jours. */
+export interface GroupePlantageFinday {
+  empreinte: string;
+  nombre: number;
+  /** Date de réception du plus récent, en millisecondes. */
+  dernier: number;
+  versions: number[];
+  appareils: string[];
+  trace: string;
+}
+
+export interface ReponsePlantagesFinday {
+  groupes: GroupePlantageFinday[];
+}
+
 // --- Administration ---------------------------------------------------------------
 
 const texteAnnonce = z.string().trim().min(1).max(1000);

@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { publicationFinday } from "./routes/publication-finday";
+import { plantagesFinday } from "./routes/plantages-finday";
 import { secureHeaders } from "hono/secure-headers";
 import { Refus } from "./lib/erreurs";
 import { contacts, decouverte, personnes, recherche } from "./routes/annuaire";
@@ -57,6 +58,8 @@ export function creerApp(remplacements: Partial<Dependances> = {}) {
   app.route("/api/cles", cles);
   app.route("/api/finday", finday);
   app.route("/api/finday-publication", publicationFinday);
+  // Hors de /api/finday, qui exige une session : le dépôt des plantages est anonyme.
+  app.route("/api/finday-plantages", plantagesFinday);
   app.route("/api/admin", admin);
 
   // Lien entre le site et l'application Android : sans lui, elle s'ouvrirait

@@ -3,6 +3,8 @@ import {
   ALERTE_STOCKAGE_FINDAY,
   BUDGET_OCTETS_FINDAY,
   DUREE_COMMANDE_FINDAY,
+  DUREE_PLANTAGES_FINDAY,
+  MAX_PLANTAGES_FINDAY,
   QUOTA_BLOCS_FINDAY,
   QUOTA_OCTETS_FINDAY,
   SUJET_ANNONCES_FINDAY,
@@ -13,8 +15,10 @@ import {
   type ConfigFinday,
   type EtatCommandeFinday,
   type GrosCompteFinday,
+  type GroupePlantageFinday,
   type MetaBlocFinday,
   type NouvelleAnnonceFinday,
+  type PlantageFinday,
   type ReglagesFinday,
   type SuiviCommandeFinday,
   type UtilisateurFinday,
@@ -484,4 +488,58 @@ export async function derniereVersion(recuperer: typeof fetch): Promise<VersionP
   } catch {
     return null;
   }
+}
+
+// --- Rapports de plantage (docs/FINDAY.md §11) -----------------------------------------
+
+async function empreinteTrace(trace: string): Promise<string> {
+  const octets = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(trace)));
+  return Array.from(octets, (o) => o.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Dépôt anonyme : rien du compte, de la session ni de l'adresse n'est conservé.
+ * INSERT OR IGNORE : un envoi répété avec le même `id` ne crée pas de doublon.
+ */
+export async function deposerPlantage(db: D1Database, p: PlantageFinday, maintenant: number): Promise<void> {
+  await db
+    .prepare(
+      `INSERT OR IGNORE INTO finday_plantages (id, recu_le, version_code, version_nom, appareil, android, empreinte, trace)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
+    )
+    .bind(p.id, maintenant, p.versionCode, p.versionNom, p.appareil, p.android, await empreinteTrace(p.trace), p.trace)
+    .run();
+}
+
+/** Tâche planifiée : 30 jours de conservation, puis les plus anciens partent au-delà de 5 000 lignes. */
+export async function nettoyerPlantages(db: D1Database, maintenant: number): Promise<void> {
+  await db.batch([
+    db.prepare("DELETE FROM finday_plantages WHERE recu_le < ?1").bind(maintenant - DUREE_PLANTAGES_FINDAY),
+    db
+      .prepare("DELETE FROM finday_plantages WHERE id IN (SELECT id FROM finday_plantages ORDER BY recu_le DESC, id LIMIT -1 OFFSET ?1)")
+      .bind(MAX_PLANTAGES_FINDAY),
+  ]);
+}
+
+/** Les plantages des 7 derniers jours, regroupés par empreinte, les plus fréquents d'abord. */
+export async function plantagesAdmin(db: D1Database, maintenant: number): Promise<GroupePlantageFinday[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT p.empreinte, COUNT(*) AS nombre, MAX(p.recu_le) AS dernier,
+              GROUP_CONCAT(DISTINCT p.version_code) AS versions,
+              json_group_array(DISTINCT p.appareil) AS appareils,
+              (SELECT t.trace FROM finday_plantages t WHERE t.empreinte = p.empreinte ORDER BY t.recu_le DESC LIMIT 1) AS trace
+       FROM finday_plantages p WHERE p.recu_le > ?1
+       GROUP BY p.empreinte ORDER BY nombre DESC, dernier DESC LIMIT 100`,
+    )
+    .bind(maintenant - 7 * JOUR)
+    .all<{ empreinte: string; nombre: number; dernier: number; versions: string; appareils: string; trace: string }>();
+  return results.map((r) => ({
+    empreinte: r.empreinte,
+    nombre: r.nombre,
+    dernier: r.dernier,
+    versions: r.versions.split(",").map(Number).sort((a, b) => b - a),
+    appareils: (JSON.parse(r.appareils) as string[]).sort(),
+    trace: r.trace,
+  }));
 }

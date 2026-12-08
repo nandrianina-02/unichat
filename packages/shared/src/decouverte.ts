@@ -31,7 +31,17 @@ export interface Decouvert {
 
 export interface ReponseDecouverte {
   trouves: Decouvert[];
+  /**
+   * Présent (à vrai) seulement quand le plafond quotidien de comptes révélés
+   * est atteint : la liste est alors tronquée, voire vide. Absent sinon, pour
+   * ne rien changer à la forme que les clients existants connaissent.
+   */
+  plafondAtteint?: true;
 }
+
+/** Comptes révélés par jour et par lecteur : avec numéro vérifié, puis sans (docs/FINDAY.md §6). */
+export const PLAFOND_REVELES_JOUR = 300;
+export const PLAFOND_REVELES_JOUR_SANS_NUMERO = 100;
 
 /** Enregistrement d'un jeton Firebase de l'application Finday. */
 export const schemaJetonFcm = z.object({ jeton: z.string().min(20).max(4096) }).strict();

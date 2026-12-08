@@ -347,6 +347,13 @@ même compte.
   pour la découverte : `POST /api/decouverte` renvoie une empreinte par
   numéro trouvé, et un compte à deux numéros peut donc apparaître deux fois
   (deux empreintes, même carte).
+- **Plafond de comptes révélés** : en plus des limites de demandes,
+  `POST /api/decouverte` ne révèle que 300 comptes par jour et par lecteur
+  (100 sans numéro vérifié), compteur quotidien dans `limites`
+  (`decouverte-reveles:<compte>`, une seule écriture par requête, aucune si rien
+  n'est rendu). Au-delà, la liste est tronquée puis vide, et la réponse porte
+  `plafondAtteint: true` (champ absent sinon). Un compte redemandé le même jour
+  compte de nouveau : pas de mémoire de « déjà vu », donc pas d'écriture par compte.
 
 ### Routes (session obligatoire, Origin vérifiée, mêmes limites que le principal)
 
@@ -367,3 +374,39 @@ vérifier un nouveau principal le substitue à l'ancien et laisse le secondaire
 en place ; vérifier le secondaire comme principal le promeut ; retirer le
 principal (`DELETE /api/moi/telephone`) promeut le secondaire. Un compte
 ouvert par numéro ne peut toujours pas retirer son principal.
+
+## 11. Rapports de plantage de Finday (facultatifs)
+
+Désactivés par défaut ; l'utilisateur les active dans Finday (Paramètres,
+Confidentialité). Anonymes : ni compte, ni numéro, ni texte.
+
+- **Contenu** : `{ id, date, versionCode, versionNom, appareil, android, trace }`.
+  `id` : UUID v4 (dédoublonnage) ; `appareil` : `Build.MANUFACTURER + " " + Build.MODEL` ;
+  `android` : `Build.VERSION.SDK_INT` ; `trace` : 16 Kio au plus, **noms de classes
+  d'exception et lignes de pile uniquement** — jamais le message des exceptions,
+  qui peut contenir un texte, un numéro ou un code.
+- **Envoi** : Finday écrit le rapport dans un fichier au moment du plantage, puis
+  l'envoie au lancement suivant (`POST /api/finday-plantages`, sans session,
+  au plus 20 par heure et par IP), et l'efface une fois accepté.
+- **Serveur** : table `finday_plantages (id PK, recu_le, version_code, version_nom,
+  appareil, android, empreinte, trace)` ; `empreinte` = SHA-256 de la trace, pour
+  regrouper les mêmes plantages ; conservation 30 jours, 5 000 lignes au plus
+  (les plus anciennes partent, tâche planifiée).
+- **Administration** : `GET /api/admin/finday/plantages` →
+  `{ groupes: [{ empreinte, nombre, dernier, versions: number[], appareils: string[], trace }] }`,
+  les plus fréquents des 7 derniers jours d'abord ; onglet Finday, section « Plantages ».
+
+### Réalisation côté serveur
+
+- **Chemin exact du dépôt : `POST /api/finday-plantages`**, monté hors de
+  `/api/finday` (ce routeur exige une session sur `*`, un rapport doit rester
+  anonyme). Corps validé par `schemaPlantageFinday` (`packages/shared/src/finday.ts`,
+  champs stricts : `id` UUID, `date`, `versionCode` entier, `versionNom` 40
+  caractères, `appareil` 100, `android` entier, `trace` 1 à 16 384 caractères).
+  Réponses : 204 (accepté ou doublon, Finday efface son fichier dans les deux
+  cas), 400 (corps invalide), 429 (au-delà de 20 par heure et par IP).
+- Migration `0017_finday_plantages.sql`. Aucune colonne de compte, de session ni
+  d'IP ; l'IP ne sert qu'au compteur horaire de `limites`, effacé sous 24 h.
+- Nettoyage dans la tâche planifiée (`nettoyerPlantages`) : 30 jours, puis les
+  plus anciens au-delà de 5 000 lignes.
+- Administration : `GET /api/admin/finday/plantages`, 100 groupes au plus.

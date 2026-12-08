@@ -32,7 +32,7 @@ async function equipe() {
   const t = await preparer();
   // La base est partagée entre les tests : les réglages et le tableau sont globaux, on repart de zéro.
   await t.environnement.DB.batch(
-    ["finday_reglages", "finday_appareils", "finday_annonces", "finday_commandes", "finday_blocs"].map((table) => t.environnement.DB.prepare(`DELETE FROM ${table}`)),
+    ["finday_reglages", "finday_appareils", "finday_annonces", "finday_commandes", "finday_blocs", "finday_plantages"].map((table) => t.environnement.DB.prepare(`DELETE FROM ${table}`)),
   );
   const admin = await personne(t, "admin");
   const ana = await personne(t, "ana");
