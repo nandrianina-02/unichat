@@ -7,22 +7,27 @@ import type { MessageLocal } from "./stockage";
 
 const Contexte = createContext<Messagerie | null>(null);
 
-export function FournisseurMessagerie({ children }: { children: ReactNode }) {
+/**
+ * `autonome` : usage par la page « Finday web », qui n'a besoin que des clés du
+ * compte (voir Messagerie). `chargement` remplace alors l'écran d'attente
+ * d'UniChat.
+ */
+export function FournisseurMessagerie({ children, autonome = false, chargement }: { children: ReactNode; autonome?: boolean; chargement?: ReactNode }) {
   const moi = useMoi();
   const { sessionPerdue } = useCompte();
   const [messagerie, setMessagerie] = useState<Messagerie | null>(null);
 
   useEffect(() => {
-    const instance = new Messagerie(moi.id, () => sessionPerdue(new ErreurApi("session_fermee", "Session fermée.", 401)));
+    const instance = new Messagerie(moi.id, () => sessionPerdue(new ErreurApi("session_fermee", "Session fermée.", 401)), autonome);
     let active = true;
     void instance.demarrer().then(() => active && setMessagerie(instance));
     return () => {
       active = false;
       instance.arreter();
     };
-  }, [moi.id, sessionPerdue]);
+  }, [moi.id, sessionPerdue, autonome]);
 
-  if (!messagerie) return <Chargement />;
+  if (!messagerie) return chargement ?? <Chargement />;
   return <Contexte.Provider value={messagerie}>{children}</Contexte.Provider>;
 }
 

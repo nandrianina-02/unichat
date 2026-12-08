@@ -1,0 +1,64 @@
+/*
+ * Thème de la page « Finday web ». Les composants de l'espace Finday sont
+ * ceux de l'application, qui ne lisent que des jetons : il suffit de leur
+ * donner les valeurs de Finday (accent #1E6FE8, fonds du Finday Android).
+ * Chargé après styles.css, et limité à la classe « finday » posée sur <html> :
+ * le thème d'UniChat n'est ni lu ni modifié. Le thème suit le système, il n'y
+ * a pas de réglage propre à cette page.
+ */
+:root.finday {
+  --fond: #f5f8fd;
+  --panneau: #ffffff;
+  --entete: #edf2fa;
+  --survol: #f2f6fc;
+  --selection: #e4edfb;
+  --bordure: #dde5f1;
+  --texte: #101826;
+  --texte-2: #566274;
+  --texte-3: #8793a6;
+  --primaire: #1e6fe8;
+  --primaire-fort: #1a5fc9;
+  --primaire-doux: #dfeafd;
+  --primaire-texte: #124aa6;
+  --sur-primaire: #ffffff;
+  --danger: #d92d3f;
+  --danger-doux: #fde6e9;
+  --champ: #edf2fa;
+  --avatar: #d6e0ef;
+  --discussion: #e9eff8;
+  --bulle-envoyee: #d6e6fc;
+  --bulle-recue: #ffffff;
+  --coche-lue: #1e6fe8;
+  --voile: rgb(16 24 38 / 0.45);
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root.finday {
+    --fond: #0f1722;
+    --panneau: #131c2a;
+    --entete: #1a2536;
+    --survol: #1d283a;
+    --selection: #223350;
+    --bordure: #243247;
+    --texte: #e6ebf3;
+    --texte-2: #98a5b9;
+    --texte-3: #6d7b90;
+    --primaire: #3a7fec;
+    --primaire-fort: #6aa0f5;
+    --primaire-doux: #1d3358;
+    --primaire-texte: #a9c8fa;
+    --sur-primaire: #ffffff;
+    --danger: #f2667a;
+    --danger-doux: #3a1a22;
+    --champ: #1a2536;
+    --avatar: #2d3b52;
+    --avatar-icone: #8c9bb2;
+    --discussion: #0f1722;
+    --bulle-envoyee: #1f3b66;
+    --bulle-recue: #1a2536;
+    --coche-lue: #7fb0f8;
+    --voile: rgb(0 0 0 / 0.6);
+    color-scheme: dark;
+  }
+}

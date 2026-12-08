@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="fr" class="finday">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content" />
+    <title>Finday web</title>
+    <meta name="description" content="Finday web : lisez vos SMS et votre journal d'appels, et envoyez des SMS depuis votre téléphone." />
+    <!-- Barre d'état du téléphone : le bleu de Finday en clair, le fond de la page en sombre. -->
+    <meta name="theme-color" content="#1E6FE8" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0f1722" media="(prefers-color-scheme: dark)" />
+    <link rel="icon" type="image/svg+xml" href="/finday-icone.svg" />
+    <link rel="manifest" href="/finday.webmanifest" />
+    <link rel="apple-touch-icon" href="/icones/finday-apple-touch-icon.png" />
+  </head>
+  <body>
+    <div id="racine">
+      <!-- Écran de chargement visible avant l'exécution du JavaScript ; le
+           composant ChargementFinday reprend exactement le même rendu. -->
+      <div class="fixed inset-0 flex items-center justify-center bg-fond">
+        <div class="flex w-72 flex-col items-center">
+          <svg class="size-16 text-texte-3" viewBox="30 30 48 51" aria-hidden="true">
+            <path
+              fill="currentColor"
+              fill-rule="evenodd"
+              d="M44,32L64,32A12,12 0,0 1,76 44L76,58A12,12 0,0 1,64 70L47,70L36,79L38,68.2A12,12 0,0 1,32 58L32,44A12,12 0,0 1,44 32Z M46,40L63,40L63,45.5L52,45.5L52,49L60,49L60,54.5L52,54.5L52,62L46,62Z"
+            />
+          </svg>
+          <div class="mt-12 h-1 w-full overflow-hidden rounded-full bg-bordure">
+            <div class="barre-chargement h-full rounded-full bg-primaire"></div>
+          </div>
+          <p class="mt-6 text-[17px] text-texte">Finday</p>
+        </div>
+      </div>
+    </div>
+    <noscript>
+      <div class="mx-auto max-w-xl px-5 py-10 text-texte">
+        <h1 class="text-2xl">Finday web</h1>
+        <p class="mt-3 text-texte-2">Activez JavaScript pour lire vos SMS et votre journal d'appels Finday dans ce navigateur.</p>
+      </div>
+    </noscript>
+    <script type="module" src="/src/finday/main.tsx"></script>
+  </body>
+</html>

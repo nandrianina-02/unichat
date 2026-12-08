@@ -101,7 +101,7 @@ export async function ouvrirBloc<T>(cle: Uint8Array, type: TypeSyncFinday, bloc:
     throw new ErreurFinday("illisible", "Ce navigateur ne peut pas lire les données de Finday. Reliez-le de nouveau depuis Finday.");
   }
   if (typeof json !== "object" || json === null || (json as { v?: unknown }).v !== 1) {
-    throw new ErreurFinday("version", "Ces données viennent d'une version de Finday plus récente que cette page. Rechargez UniChat.");
+    throw new ErreurFinday("version", "Ces données viennent d'une version de Finday plus récente que cette page. Rechargez la page.");
   }
   return json as T;
 }

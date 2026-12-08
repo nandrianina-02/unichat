@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
+  <!-- Icône de l'application Finday (ic_launcher_foreground.xml) : bulle blanche dont le F est découpé, sur le bleu de la marque. -->
+  <rect width="108" height="108" rx="24" fill="#1E6FE8"/>
+  <path fill="#FFFFFF" fill-rule="evenodd" transform="translate(54 54) scale(1.7) translate(-54 -55.5)" d="M44,32L64,32A12,12 0,0 1,76 44L76,58A12,12 0,0 1,64 70L47,70L36,79L38,68.2A12,12 0,0 1,32 58L32,44A12,12 0,0 1,44 32Z M46,40L63,40L63,45.5L52,45.5L52,49L60,49L60,54.5L52,54.5L52,62L46,62Z"/>
+</svg>

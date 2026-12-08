@@ -20,7 +20,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { useMemo, useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Anime, Apparition } from "../composants/Apparition";
 import { BoutonIcone } from "../composants/BoutonIcone";
 import { RelierCetAppareil } from "../composants/Liaison";
@@ -49,14 +49,16 @@ interface Props {
   /** Conversation ouverte dans la zone principale. */
   selection: string | null;
   onOuvrir: (conversation: ConversationSms) => void;
-  /** Retour aux discussions UniChat (seule sortie sur téléphone, où la barre d'icônes est masquée). */
-  onDiscussions: () => void;
+  /** Retour aux discussions UniChat (seule sortie sur téléphone, où la barre d'icônes est masquée). Absent sur la page « Finday web ». */
+  onDiscussions?: () => void;
+  /** Remplace le pictogramme de l'en-tête (page « Finday web » : logo et déconnexion). */
+  entete?: ReactNode;
 }
 
 type Onglet = "messages" | "appels";
 
 /** Colonne de gauche de l'espace Finday : conversations SMS et journal d'appels du téléphone. */
-export function ListeFinday({ finday, selection, onOuvrir, onDiscussions }: Props) {
+export function ListeFinday({ finday, selection, onOuvrir, onDiscussions, entete }: Props) {
   const [onglet, setOnglet] = useState<Onglet>("messages");
   const [recherche, setRecherche] = useState("");
   const [nouveau, setNouveau] = useState(false);
@@ -64,11 +66,13 @@ export function ListeFinday({ finday, selection, onOuvrir, onDiscussions }: Prop
   return (
     <div className="flex h-full flex-col">
       <header className="flex h-[60px] shrink-0 items-center gap-1 pr-3 pl-2 md:pl-5">
-        <BoutonIcone libelle="Retour aux discussions" onClick={onDiscussions} className="md:hidden">
-          <ArrowLeft size={22} />
-        </BoutonIcone>
-        <h1 className="flex-1 pl-1 text-[22px] font-bold text-texte md:pl-0">Finday</h1>
-        <Smartphone size={20} className="mr-2 text-texte-2" aria-hidden="true" />
+        {onDiscussions && (
+          <BoutonIcone libelle="Retour aux discussions" onClick={onDiscussions} className="md:hidden">
+            <ArrowLeft size={22} />
+          </BoutonIcone>
+        )}
+        <h1 className={clsx("flex-1 text-[22px] font-bold text-texte", onDiscussions ? "pl-1 md:pl-0" : "pl-0")}>Finday</h1>
+        {entete ?? <Smartphone size={20} className="mr-2 text-texte-2" aria-hidden="true" />}
       </header>
 
       {finday.statut === "pret" && nouveau ? (

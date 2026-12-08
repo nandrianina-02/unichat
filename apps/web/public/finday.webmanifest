@@ -1,0 +1,22 @@
+{
+  "id": "/finday",
+  "name": "Finday web",
+  "short_name": "Finday",
+  "description": "Vos SMS et vos appels Finday sur l'ordinateur.",
+  "lang": "fr",
+  "dir": "ltr",
+  "start_url": "/finday?source=application",
+  "scope": "/finday",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#F5F8FD",
+  "theme_color": "#1E6FE8",
+  "categories": ["communication", "utilities"],
+  "icons": [
+    { "src": "/finday-icone.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/icones/finday-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icones/finday-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icones/finday-masquable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "/icones/finday-masquable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

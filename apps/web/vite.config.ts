@@ -18,8 +18,22 @@ function version(): Plugin {
   };
 }
 
+/** En développement, /finday doit ouvrir finday.html comme le fait Cloudflare en production. */
+function adresseFinday(): Plugin {
+  return {
+    name: "finday-adresse",
+    apply: "serve",
+    configureServer(serveur) {
+      serveur.middlewares.use((req, _res, suite) => {
+        if (req.url === "/finday" || req.url?.startsWith("/finday?")) req.url = req.url.replace("/finday", "/finday.html");
+        suite();
+      });
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), tailwindcss(), version()],
+  plugins: [react(), tailwindcss(), version(), adresseFinday()],
   build: {
     outDir: "dist",
     emptyOutDir: true,
@@ -31,6 +45,8 @@ export default defineConfig({
         application: "index.html",
         confidentialite: "confidentialite.html",
         conditions: "conditions.html",
+        // « Finday web » : page à part, servie à /finday (voir finday.html).
+        finday: "finday.html",
       },
     },
   },

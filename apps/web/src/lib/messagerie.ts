@@ -235,6 +235,12 @@ export class Messagerie {
   constructor(
     readonly moi: string,
     private readonly surSessionFermee: () => void,
+    /**
+     * Page « Finday web » : seules les clés du compte servent. Pas de connexion
+     * temps réel (elle viderait la boîte de réception d'UniChat), pas de
+     * notifications push, pas de titre d'onglet « UniChat ».
+     */
+    private readonly autonome = false,
   ) {}
 
   // --- Abonnement (useSyncExternalStore) --------------------------------------
@@ -273,10 +279,12 @@ export class Messagerie {
       personnes: Object.fromEntries(personnes.map((p) => [p.id, p])),
       groupes: Object.fromEntries(groupes.map((g) => [g.id, g])),
     });
-    this.mettreAJourTitre();
+    if (!this.autonome) this.mettreAJourTitre();
     await this.signalerEnvoisInterrompus();
     await this.effacerEphemeres();
     this.minuterieEphemeres = setInterval(() => void this.effacerEphemeres(), 5 * 60_000);
+    void this.preparerCles();
+    if (this.autonome) return;
     // Les profils en cache s'affichent tout de suite, puis sont rafraîchis.
     for (const c of conversations) {
       if (estGroupe(c.id)) void this.chargerGroupe(c.autre, true);
@@ -285,7 +293,6 @@ export class Messagerie {
     window.addEventListener("online", this.surRetourReseau);
     this.connecter();
     void activerPush();
-    void this.preparerCles();
   }
 
   /** Clés de l'appareil : inscrites, reprises ou entretenues ; refait au retour du réseau si besoin. */
@@ -438,7 +445,7 @@ export class Messagerie {
     this.ws?.close(1000);
     this.ws = null;
     this.db?.close();
-    document.title = "UniChat";
+    if (!this.autonome) document.title = "UniChat";
   }
 
   private surRetourReseau = () => {

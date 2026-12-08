@@ -1,5 +1,5 @@
 import { ArrowLeft, LoaderCircle, TriangleAlert } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CONNEXION_QR } from "@unichat/shared";
 import { ErreurApi, api } from "../lib/api";
 import { useCompte } from "../lib/compte";
@@ -15,7 +15,16 @@ const pause = (ms: number) => new Promise<void>((resoudre) => setTimeout(resoudr
  * est posé par la réponse du sondage ; le compte se recharge, et
  * l'application poursuit la liaison des clés (voir lib/connexion-finday.ts).
  */
-export function ConnexionFinday({ onRetour }: { onRetour: () => void }) {
+interface Props {
+  /** Absent sur la page « Finday web », où cette connexion est la seule. */
+  onRetour?: () => void;
+  /** Page à recharger si le profil n'a pas pu être relu après l'approbation : celle d'où la connexion est partie. */
+  adresseRetour?: string;
+  /** Explication sous le code, quand celle d'UniChat ne convient pas. */
+  consigne?: ReactNode;
+}
+
+export function ConnexionFinday({ onRetour, adresseRetour = "/", consigne }: Props) {
   const { remplacer } = useCompte();
   const [texte, setTexte] = useState<string | null>(null);
   const [erreur, setErreur] = useState<string | null>(null);
@@ -65,7 +74,7 @@ export function ConnexionFinday({ onRetour }: { onRetour: () => void }) {
 
     void boucle().catch((e) => {
       // Approuvée, mais le profil n'a pas pu être relu : la session existe, un rechargement suffit.
-      if (actif && reussie) window.location.assign("/");
+      if (actif && reussie) window.location.assign(adresseRetour);
       else if (actif) setErreur(e instanceof ErreurApi ? e.message : "La connexion a échoué. Réessayez.");
     });
     return () => {
@@ -77,9 +86,11 @@ export function ConnexionFinday({ onRetour }: { onRetour: () => void }) {
 
   return (
     <div className="w-full max-w-xs">
-      <button type="button" onClick={onRetour} className="mb-4 inline-flex items-center gap-1.5 text-sm font-medium text-texte-2 hover:text-texte">
-        <ArrowLeft size={16} /> Autres façons de se connecter
-      </button>
+      {onRetour && (
+        <button type="button" onClick={onRetour} className="mb-4 inline-flex items-center gap-1.5 text-sm font-medium text-texte-2 hover:text-texte">
+          <ArrowLeft size={16} /> Autres façons de se connecter
+        </button>
+      )}
 
       {erreur ? (
         <div className="animate-fade flex flex-col items-start gap-3">
@@ -114,7 +125,11 @@ export function ConnexionFinday({ onRetour }: { onRetour: () => void }) {
             </p>
           )}
           <p className="mt-4 text-sm leading-relaxed text-texte-2">
-            Dans Finday : <span className="text-texte">Paramètres, Messagerie Internet, Relier un navigateur</span>, puis visez ce code.
+            {consigne ?? (
+              <>
+                Dans Finday : <span className="text-texte">Paramètres, Messagerie Internet, Relier un navigateur</span>, puis visez ce code.
+              </>
+            )}
           </p>
           <p className="mt-2 text-xs leading-relaxed text-texte-3">Le code se renouvelle de lui-même. Ce navigateur recevra vos clés et vos messages après votre confirmation sur le téléphone.</p>
         </div>

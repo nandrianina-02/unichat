@@ -65,7 +65,8 @@ self.addEventListener("fetch", (e) => {
   // dernière version gardée sinon. Toute adresse de l'application retombe
   // sur la page principale, comme le fait le serveur.
   if (requete.mode === "navigate") {
-    const statique = url.pathname === "/confidentialite" || url.pathname === "/conditions";
+    // /finday est une page à part : la ranger sous « / » écraserait la page d'UniChat gardée pour le hors-ligne.
+    const statique = url.pathname === "/confidentialite" || url.pathname === "/conditions" || url.pathname === "/finday";
     e.respondWith(
       fetch(requete)
         .then((reponse) => {
