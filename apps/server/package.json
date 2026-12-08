@@ -20,6 +20,6 @@
     "@unichat/chiffrement": "*",
     "typescript": "^5.9.3",
     "vitest": "^4.1.11",
-    "wrangler": "^4.151.0"
+    "wrangler": "^4.171.1"
   }
 }
