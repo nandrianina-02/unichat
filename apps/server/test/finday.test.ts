@@ -256,7 +256,8 @@ describe("Finday : alerte de quotas", () => {
     expect(quotas.ecritures24h).toBe(ALERTE_ECRITURES_JOUR_FINDAY + 1);
     expect(quotas.alerteEcritures).toBe(true);
     expect(quotas.alerteStockage).toBe(false);
-  });
+    // 50 000 lignes : quelques secondes seul, davantage quand tous les fichiers de tests tournent ensemble.
+  }, 60_000);
 });
 
 describe("Finday : copies chiffrées", () => {

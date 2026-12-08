@@ -11,6 +11,7 @@ declare global {
       MESS_URL?: string;
       VAPID_PRIVEE?: string;
       ADMINS?: string;
+      FINDAY_PUBLICATION_CLE?: string;
     }
   }
 }
