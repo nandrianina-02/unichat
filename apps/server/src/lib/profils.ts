@@ -30,6 +30,7 @@ export function versMoi(
   sessionId: string,
   admin: boolean,
   verification: { numero: string; expireLe: number } | null = null,
+  telephones: string[] = u.telephone ? [u.telephone] : [],
 ): Moi {
   return {
     id: u.id,
@@ -42,6 +43,7 @@ export function versMoi(
     visibiliteInfos: u.visibilite_infos,
     trouvableParEmail: u.trouvable_email === 1,
     telephone: u.telephone,
+    telephones,
     trouvableParTelephone: u.trouvable_telephone === 1,
     verificationTelephone: verification,
     connexion: compteTelephone(u.google_sub) ? "telephone" : "google",
@@ -121,7 +123,7 @@ export async function rechercher(
   // Correspondance exacte uniquement : on ne laisse pas parcourir l'annuaire.
   const conditions = {
     email: "u.email = ?2 AND u.trouvable_email = 1",
-    telephone: "u.telephone = ?2 AND u.trouvable_telephone = 1",
+    telephone: "u.id = (SELECT utilisateur_id FROM telephones_comptes WHERE numero = ?2) AND u.trouvable_telephone = 1",
     pseudo: "u.pseudo = ?2",
   };
   const condition = `${conditions[critere.type]} AND u.suspendu_le IS NULL`;

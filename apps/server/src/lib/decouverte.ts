@@ -7,41 +7,42 @@ export async function empreinteTelephone(numero: string): Promise<string> {
   return Array.from(octets, (o) => o.toString(16).padStart(2, "0")).join("");
 }
 
-/** Range l'empreinte du numÃ©ro d'un compte (ou l'efface s'il n'en a plus). */
-export async function enregistrerEmpreinte(db: D1Database, utilisateurId: string, numero: string | null): Promise<void> {
-  if (!numero) {
-    await db.prepare("DELETE FROM empreintes_telephone WHERE utilisateur_id = ?1").bind(utilisateurId).run();
-    return;
-  }
+/**
+ * Range l'empreinte d'un numéro de compte. La clé est le numéro : s'il a
+ * changé de titulaire, la ligne passe au nouveau.
+ */
+export async function enregistrerEmpreinte(db: D1Database, utilisateurId: string, numero: string): Promise<void> {
   const empreinte = await empreinteTelephone(numero);
   await db
     .prepare(
-      `INSERT INTO empreintes_telephone (utilisateur_id, numero, empreinte, prefixe) VALUES (?1, ?2, ?3, ?4)
-       ON CONFLICT (utilisateur_id) DO UPDATE SET numero = excluded.numero, empreinte = excluded.empreinte, prefixe = excluded.prefixe`,
+      `INSERT INTO empreintes_telephone (numero, utilisateur_id, empreinte, prefixe) VALUES (?1, ?2, ?3, ?4)
+       ON CONFLICT (numero) DO UPDATE SET utilisateur_id = excluded.utilisateur_id, empreinte = excluded.empreinte, prefixe = excluded.prefixe`,
     )
-    .bind(utilisateurId, numero, empreinte, empreinte.slice(0, LONGUEUR_PREFIXE))
+    .bind(numero, utilisateurId, empreinte, empreinte.slice(0, LONGUEUR_PREFIXE))
     .run();
 }
 
 /**
- * Rattrapage par la tÃ¢che planifiÃ©e : comptes dont le numÃ©ro n'a pas encore
- * d'empreinte, ou une empreinte pÃ©rimÃ©e. Par petits lots, pour rester dans le
- * temps de calcul de l'offre gratuite.
+ * Rattrapage par la tâche planifiée : numéros (principaux et secondaires)
+ * sans empreinte, puis empreintes dont le numéro n'appartient plus au compte.
+ * Par petits lots, pour rester dans le temps de calcul de l'offre gratuite.
  */
 export async function synchroniserEmpreintes(db: D1Database, lot = 200): Promise<number> {
   const { results } = await db
     .prepare(
-      `SELECT u.id, u.telephone FROM utilisateurs u LEFT JOIN empreintes_telephone e ON e.utilisateur_id = u.id
-       WHERE u.telephone IS NOT NULL AND (e.numero IS NULL OR e.numero <> u.telephone) LIMIT ?1`,
+      `SELECT t.utilisateur_id, t.numero FROM telephones_comptes t
+       LEFT JOIN empreintes_telephone e ON e.numero = t.numero AND e.utilisateur_id = t.utilisateur_id
+       WHERE e.numero IS NULL LIMIT ?1`,
     )
     .bind(lot)
-    .all<{ id: string; telephone: string }>();
-  for (const r of results) await enregistrerEmpreinte(db, r.id, r.telephone);
+    .all<{ utilisateur_id: string; numero: string }>();
+  for (const r of results) await enregistrerEmpreinte(db, r.utilisateur_id, r.numero);
   await db
     .prepare(
-      `DELETE FROM empreintes_telephone WHERE utilisateur_id IN (
-         SELECT e.utilisateur_id FROM empreintes_telephone e JOIN utilisateurs u ON u.id = e.utilisateur_id
-         WHERE u.telephone IS NULL LIMIT ?1)`,
+      `DELETE FROM empreintes_telephone WHERE numero IN (
+         SELECT e.numero FROM empreintes_telephone e
+         LEFT JOIN telephones_comptes t ON t.numero = e.numero AND t.utilisateur_id = e.utilisateur_id
+         WHERE t.numero IS NULL LIMIT ?1)`,
     )
     .bind(lot)
     .run();
@@ -57,9 +58,11 @@ export async function decouvrir(db: D1Database, prefixes: string[], lecteurId: s
   const { results } = await db
     .prepare(
       `SELECT ${SELECTION_CARTE}, e.empreinte AS empreinte
-       FROM empreintes_telephone e JOIN utilisateurs u ON u.id = e.utilisateur_id
+       FROM empreintes_telephone e
+       JOIN telephones_comptes t ON t.numero = e.numero AND t.utilisateur_id = e.utilisateur_id
+       JOIN utilisateurs u ON u.id = e.utilisateur_id
        WHERE e.prefixe IN (SELECT value FROM json_each(?2))
-         AND u.telephone = e.numero AND u.trouvable_telephone = 1
+         AND u.trouvable_telephone = 1
          AND u.suspendu_le IS NULL AND u.pseudo IS NOT NULL AND u.id <> ?1
          AND NOT EXISTS (SELECT 1 FROM blocages b WHERE b.bloqueur_id = u.id AND b.bloque_id = ?1)
        LIMIT 500`,

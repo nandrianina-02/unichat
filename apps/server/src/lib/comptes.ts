@@ -51,23 +51,25 @@ export async function trouverOuCreerCompte(
  * choisissent ensuite, comme après une première connexion Google).
  */
 export async function trouverOuCreerCompteTelephone(db: D1Database, numero: string, maintenant: number): Promise<string> {
-  const existant = await db.prepare("SELECT id FROM utilisateurs WHERE telephone = ?1").bind(numero).first<{ id: string }>();
+  const existant = await db.prepare("SELECT utilisateur_id AS id FROM telephones_comptes WHERE numero = ?1").bind(numero).first<{ id: string }>();
   if (existant) return existant.id;
   const id = crypto.randomUUID();
   try {
-    await db
-      .prepare(
-        `INSERT INTO utilisateurs (id, google_sub, email, nom, infos, telephone, cree_le)
-         VALUES (?1, 'telephone:' || ?1, '', '', ?2, ?3, ?4)`,
-      )
-      .bind(id, INFOS_PAR_DEFAUT, numero, maintenant)
-      .run();
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO utilisateurs (id, google_sub, email, nom, infos, telephone, cree_le)
+           VALUES (?1, 'telephone:' || ?1, '', '', ?2, ?3, ?4)`,
+        )
+        .bind(id, INFOS_PAR_DEFAUT, numero, maintenant),
+      db.prepare("INSERT INTO telephones_comptes (numero, utilisateur_id, principal, verifie_le) VALUES (?1, ?2, 1, ?3)").bind(numero, id, maintenant),
+    ]);
     await enregistrerEmpreinte(db, id, numero);
     return id;
   } catch (erreur) {
-    // Deux validations simultanées du même numéro : l'index unique garde un seul compte.
+    // Deux validations simultanées du même numéro : la cl� primaire garde un seul compte.
     if (!String(erreur).includes("UNIQUE")) throw erreur;
-    const gagnant = await db.prepare("SELECT id FROM utilisateurs WHERE telephone = ?1").bind(numero).first<{ id: string }>();
+    const gagnant = await db.prepare("SELECT utilisateur_id AS id FROM telephones_comptes WHERE numero = ?1").bind(numero).first<{ id: string }>();
     if (!gagnant) throw erreur;
     return gagnant.id;
   }

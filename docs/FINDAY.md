@@ -328,3 +328,42 @@ confirmation « Connecter <appareil> (<ville>) à votre compte ? Ce navigateur
 pourra lire vos messages et vos SMS synchronisés, et envoyer des SMS depuis
 ce téléphone. » → `POST …/approuver` → liaison donneur habituelle. 404 →
 liaison donneur habituelle (navigateur déjà connecté au même compte).
+
+## 10. Deux numéros par compte
+
+Un téléphone à double SIM rattache ses deux numéros à un seul compte : un
+contact qui connaît l'un ou l'autre trouve le compte (découverte et
+recherche exacte), et l'un ou l'autre ouvre la connexion par numéro, vers le
+même compte.
+
+### Modèle (migration `0016_telephones_multiples.sql`)
+
+- `telephones_comptes (numero PK, utilisateur_id, principal, verifie_le)` :
+  tous les numéros vérifiés, principal compris. Un numéro n'appartient qu'à
+  un compte ; deux numéros au plus par compte.
+- `utilisateurs.telephone` reste le numéro principal : les clients existants
+  continuent de le lire.
+- `empreintes_telephone` a une ligne par numéro. Finday n'a rien à changer
+  pour la découverte : `POST /api/decouverte` renvoie une empreinte par
+  numéro trouvé, et un compte à deux numéros peut donc apparaître deux fois
+  (deux empreintes, même carte).
+
+### Routes (session obligatoire, Origin vérifiée, mêmes limites que le principal)
+
+| Route | Rôle |
+|---|---|
+| `POST /api/moi/telephones` `{ numero }` | Envoie un code par SMS pour un numéro secondaire. 400 si le compte a déjà deux numéros, n'a pas de principal, ou si c'est déjà son numéro ; 409 si le numéro appartient à un autre compte. |
+| `POST /api/moi/telephones/verifier` `{ code }` | Vérifie le code et ajoute le numéro (secondaire). Note `telephone_ajoute` dans l'activité. |
+| `DELETE /api/moi/telephones/:numero` | Retire un numéro secondaire (`:numero` au format `+261…`, encodé dans l'URL) et son empreinte. 400 pour le principal. Note `telephone_retire`. |
+
+Chaque route répond comme `GET /api/moi` : le type `Moi` gagne
+`telephones: string[]` (tous les numéros du compte, le principal d'abord).
+`verificationTelephone` indique le code en attente, qu'il s'agisse du
+principal ou d'un secondaire.
+
+Les routes du principal sont inchangées (`/api/moi/telephone`,
+`/telephone/verifier`, `/telephone/verification`). Particularités :
+vérifier un nouveau principal le substitue à l'ancien et laisse le secondaire
+en place ; vérifier le secondaire comme principal le promeut ; retirer le
+principal (`DELETE /api/moi/telephone`) promeut le secondaire. Un compte
+ouvert par numéro ne peut toujours pas retirer son principal.

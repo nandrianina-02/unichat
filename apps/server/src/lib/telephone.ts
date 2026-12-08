@@ -47,6 +47,29 @@ export async function verificationEnCours(db: D1Database, utilisateurId: string,
   return v ? { numero: v.numero, expireLe: v.expire_le } : null;
 }
 
+/** Deux SIM : le principal et un second numéro. */
+const MAX_NUMEROS = 2;
+
+/** Les numéros vérifiés du compte, le principal d'abord. */
+export async function numerosDe(db: D1Database, utilisateurId: string): Promise<string[]> {
+  const { results } = await db
+    .prepare("SELECT numero FROM telephones_comptes WHERE utilisateur_id = ?1 ORDER BY principal DESC, verifie_le")
+    .bind(utilisateurId)
+    .all<{ numero: string }>();
+  return results.map((r) => r.numero);
+}
+
+/** Enregistre la demande de code ; `secondaire` dit si le numéro viendra en plus du principal. */
+async function demander(env: Bindings, recuperer: typeof fetch, utilisateurId: string, numero: string, maintenant: number, secondaire: boolean) {
+  const demande = await demanderCode(versMess(env, recuperer), configurationMess(env), numero).catch(traduire);
+  await env.DB.prepare(
+    `INSERT INTO verifications_telephone (utilisateur_id, numero, demande_mess, expire_le, secondaire) VALUES (?1, ?2, ?3, ?4, ?5)
+     ON CONFLICT (utilisateur_id) DO UPDATE SET numero = ?2, demande_mess = ?3, expire_le = ?4, secondaire = ?5`,
+  )
+    .bind(utilisateurId, numero, demande.id, Math.min(demande.expireLe, maintenant + 10 * 60_000), secondaire ? 1 : 0)
+    .run();
+}
+
 export async function demanderVerification(
   env: Bindings,
   recuperer: typeof fetch,
@@ -54,17 +77,36 @@ export async function demanderVerification(
   numero: string,
   maintenant: number,
 ): Promise<void> {
-  const config = configurationMess(env);
+  configurationMess(env);
   const actuel = await env.DB.prepare("SELECT telephone FROM utilisateurs WHERE id = ?1").bind(utilisateurId).first<{ telephone: string | null }>();
   if (actuel?.telephone === numero) throw refus.requete(`Le ${afficherTelephone(numero)} est déjà votre numéro.`);
   await exigerNumeroLibre(env.DB, numero, utilisateurId);
-  const demande = await demanderCode(versMess(env, recuperer), config, numero).catch(traduire);
-  await env.DB.prepare(
-    `INSERT INTO verifications_telephone (utilisateur_id, numero, demande_mess, expire_le) VALUES (?1, ?2, ?3, ?4)
-     ON CONFLICT (utilisateur_id) DO UPDATE SET numero = ?2, demande_mess = ?3, expire_le = ?4`,
-  )
-    .bind(utilisateurId, numero, demande.id, Math.min(demande.expireLe, maintenant + 10 * 60_000))
-    .run();
+  await demander(env, recuperer, utilisateurId, numero, maintenant, false);
+}
+
+/** Les refus du second numéro sont dits avant d'envoyer un SMS, pour ne pas dépenser un code pour rien. */
+async function exigerPlaceSecondaire(db: D1Database, utilisateurId: string, numero: string): Promise<void> {
+  const proprietaire = await db
+    .prepare("SELECT utilisateur_id FROM telephones_comptes WHERE numero = ?1")
+    .bind(numero)
+    .first<{ utilisateur_id: string }>();
+  if (proprietaire?.utilisateur_id === utilisateurId) throw refus.requete(`Le ${afficherTelephone(numero)} est déjà un numéro de votre compte.`);
+  if (proprietaire) throw refus.conflit("Ce numéro est déjà rattaché à un autre compte UniChat.");
+  const mes = await numerosDe(db, utilisateurId);
+  if (mes.length === 0) throw refus.requete("Ajoutez d'abord votre numéro principal.");
+  if (mes.length >= MAX_NUMEROS) throw refus.requete("Votre compte a déjà deux numéros. Retirez-en un avant d'en ajouter un autre.");
+}
+
+export async function demanderVerificationSecondaire(
+  env: Bindings,
+  recuperer: typeof fetch,
+  utilisateurId: string,
+  numero: string,
+  maintenant: number,
+): Promise<void> {
+  configurationMess(env);
+  await exigerPlaceSecondaire(env.DB, utilisateurId, numero);
+  await demander(env, recuperer, utilisateurId, numero, maintenant, true);
 }
 
 const RAISONS = {
@@ -73,20 +115,20 @@ const RAISONS = {
   deja_utilise: "Ce code a déjà servi. Demandez-en un nouveau.",
 } as const;
 
-/**
- * Le code saisi. Juste, le numéro passe sur ce compte ; s'il était sur un
- * autre, il le quitte : un numéro appartient à qui le détient aujourd'hui.
- */
-export async function confirmerVerification(
+/** Vérifie le code de la demande en cours (principale ou secondaire) et rend son numéro. */
+async function verifierSaisie(
   env: Bindings,
   recuperer: typeof fetch,
   utilisateurId: string,
   code: string,
   maintenant: number,
+  secondaire: boolean,
 ): Promise<string> {
   const config = configurationMess(env);
-  const v = await env.DB.prepare("SELECT numero, demande_mess FROM verifications_telephone WHERE utilisateur_id = ?1 AND expire_le > ?2")
-    .bind(utilisateurId, maintenant)
+  const v = await env.DB.prepare(
+    "SELECT numero, demande_mess FROM verifications_telephone WHERE utilisateur_id = ?1 AND expire_le > ?2 AND secondaire = ?3",
+  )
+    .bind(utilisateurId, maintenant, secondaire ? 1 : 0)
     .first<{ numero: string; demande_mess: string }>();
   if (!v) throw refus.requete("Aucune vérification en cours, ou elle a expiré. Demandez un nouveau code.");
 
@@ -99,17 +141,120 @@ export async function confirmerVerification(
     await env.DB.prepare("DELETE FROM verifications_telephone WHERE utilisateur_id = ?1").bind(utilisateurId).run();
     throw refus.requete(RAISONS[r.raison]);
   }
-
-  await exigerNumeroLibre(env.DB, v.numero, utilisateurId);
-  await env.DB.batch([
-    env.DB.prepare("UPDATE utilisateurs SET telephone = NULL WHERE telephone = ?1 AND id <> ?2").bind(v.numero, utilisateurId),
-    env.DB.prepare("UPDATE utilisateurs SET telephone = ?1 WHERE id = ?2").bind(v.numero, utilisateurId),
-    env.DB.prepare("DELETE FROM verifications_telephone WHERE utilisateur_id = ?1").bind(utilisateurId),
-  ]);
-  // Découverte par Finday : l'ancien porteur perd l'empreinte, le nouveau la reçoit.
-  await env.DB.prepare("DELETE FROM empreintes_telephone WHERE numero = ?1 AND utilisateur_id <> ?2").bind(v.numero, utilisateurId).run();
-  await enregistrerEmpreinte(env.DB, utilisateurId, v.numero);
   return v.numero;
+}
+
+/**
+ * Si le compte n'a plus de numéro principal mais garde un secondaire, celui-ci
+ * le devient : `utilisateurs.telephone` doit rester renseigné tant que le
+ * compte a un numéro (les clients existants ne lisent que lui).
+ */
+function promouvoirSecondaire(db: D1Database, utilisateurId: string): D1PreparedStatement[] {
+  return [
+    db
+      .prepare(
+        `UPDATE telephones_comptes SET principal = 1
+         WHERE utilisateur_id = ?1 AND principal = 0
+           AND NOT EXISTS (SELECT 1 FROM telephones_comptes WHERE utilisateur_id = ?1 AND principal = 1)`,
+      )
+      .bind(utilisateurId),
+    db
+      .prepare("UPDATE utilisateurs SET telephone = (SELECT numero FROM telephones_comptes WHERE utilisateur_id = ?1 AND principal = 1) WHERE id = ?1")
+      .bind(utilisateurId),
+  ];
+}
+
+/**
+ * Le code saisi. Juste, le numéro passe sur ce compte ; s'il était sur un
+ * autre, il le quitte : un numéro appartient à qui le détient aujourd'hui.
+ * Il remplace le principal ; l'éventuel second numéro reste en place.
+ */
+export async function confirmerVerification(
+  env: Bindings,
+  recuperer: typeof fetch,
+  utilisateurId: string,
+  code: string,
+  maintenant: number,
+): Promise<string> {
+  const numero = await verifierSaisie(env, recuperer, utilisateurId, code, maintenant, false);
+  await exigerNumeroLibre(env.DB, numero, utilisateurId);
+  const ancien = await env.DB.prepare("SELECT utilisateur_id FROM telephones_comptes WHERE numero = ?1").bind(numero).first<{ utilisateur_id: string }>();
+  const perdant = ancien && ancien.utilisateur_id !== utilisateurId ? ancien.utilisateur_id : null;
+  const db = env.DB;
+  await db.batch([
+    // L'ancien principal sort du compte.
+    db.prepare("DELETE FROM telephones_comptes WHERE utilisateur_id = ?1 AND principal = 1 AND numero <> ?2").bind(utilisateurId, numero),
+    db.prepare("UPDATE utilisateurs SET telephone = NULL WHERE telephone = ?1 AND id <> ?2").bind(numero, utilisateurId),
+    db.prepare("DELETE FROM telephones_comptes WHERE numero = ?1 AND utilisateur_id <> ?2").bind(numero, utilisateurId),
+    // Si le numéro était déjà le second du compte, il devient simplement le principal.
+    db
+      .prepare(
+        `INSERT INTO telephones_comptes (numero, utilisateur_id, principal, verifie_le) VALUES (?1, ?2, 1, ?3)
+         ON CONFLICT (numero) DO UPDATE SET principal = 1, verifie_le = excluded.verifie_le`,
+      )
+      .bind(numero, utilisateurId, maintenant),
+    db.prepare("UPDATE utilisateurs SET telephone = ?1 WHERE id = ?2").bind(numero, utilisateurId),
+    db.prepare("DELETE FROM verifications_telephone WHERE utilisateur_id = ?1").bind(utilisateurId),
+    ...(perdant ? promouvoirSecondaire(db, perdant) : []),
+  ]);
+  // Découverte par Finday : seules restent les empreintes des numéros que le compte détient encore.
+  await db
+    .prepare(
+      `DELETE FROM empreintes_telephone WHERE utilisateur_id = ?1
+         AND numero NOT IN (SELECT numero FROM telephones_comptes WHERE utilisateur_id = ?1)`,
+    )
+    .bind(utilisateurId)
+    .run();
+  await enregistrerEmpreinte(db, utilisateurId, numero);
+  return numero;
+}
+
+/** Le code du second numéro, juste : le numéro s'ajoute au compte sans toucher au principal. */
+export async function ajouterTelephoneSecondaire(
+  env: Bindings,
+  recuperer: typeof fetch,
+  utilisateurId: string,
+  code: string,
+  maintenant: number,
+): Promise<string> {
+  const numero = await verifierSaisie(env, recuperer, utilisateurId, code, maintenant, true);
+  const db = env.DB;
+  // Le plafond est tenu dans l'insertion même : deux validations simultanées ne le dépasseraient pas.
+  let ajout;
+  try {
+    ajout = await db
+      .prepare(
+        `INSERT INTO telephones_comptes (numero, utilisateur_id, principal, verifie_le)
+         SELECT ?1, ?2, 0, ?3
+         WHERE (SELECT COUNT(*) FROM telephones_comptes WHERE utilisateur_id = ?2) BETWEEN 1 AND ?4`,
+      )
+      .bind(numero, utilisateurId, maintenant, MAX_NUMEROS - 1)
+      .run();
+  } catch (erreur) {
+    if (String(erreur).includes("UNIQUE")) throw refus.conflit("Ce numéro est déjà rattaché à un autre compte UniChat.");
+    throw erreur;
+  }
+  if (ajout.meta.changes === 0) {
+    throw refus.requete("Votre compte a déjà deux numéros, ou n'a pas encore de numéro principal.");
+  }
+  await db.prepare("DELETE FROM verifications_telephone WHERE utilisateur_id = ?1").bind(utilisateurId).run();
+  await enregistrerEmpreinte(db, utilisateurId, numero);
+  return numero;
+}
+
+/** Retire un numéro secondaire et son empreinte ; rend faux s'il n'était pas au compte. */
+export async function retirerTelephoneSecondaire(db: D1Database, utilisateurId: string, numero: string): Promise<boolean> {
+  const l = await db
+    .prepare("SELECT principal FROM telephones_comptes WHERE numero = ?1 AND utilisateur_id = ?2")
+    .bind(numero, utilisateurId)
+    .first<{ principal: number }>();
+  if (!l) return false;
+  if (l.principal === 1) throw refus.requete("Le numéro principal ne se retire pas ici : il se remplace ou se retire depuis les réglages du numéro.");
+  await db.batch([
+    db.prepare("DELETE FROM telephones_comptes WHERE numero = ?1 AND utilisateur_id = ?2").bind(numero, utilisateurId),
+    db.prepare("DELETE FROM empreintes_telephone WHERE numero = ?1 AND utilisateur_id = ?2").bind(numero, utilisateurId),
+  ]);
+  return true;
 }
 
 /**
@@ -170,15 +315,25 @@ export async function confirmerConnexion(env: Bindings, recuperer: typeof fetch,
   return d.numero;
 }
 
+/** Retire le numéro principal ; un éventuel second numéro prend sa place. */
 export async function retirerTelephone(db: D1Database, utilisateurId: string): Promise<boolean> {
-  const u = await db.prepare("SELECT google_sub FROM utilisateurs WHERE id = ?1").bind(utilisateurId).first<{ google_sub: string }>();
+  const u = await db
+    .prepare("SELECT google_sub, telephone FROM utilisateurs WHERE id = ?1")
+    .bind(utilisateurId)
+    .first<{ google_sub: string; telephone: string | null }>();
   if (u && compteTelephone(u.google_sub)) {
     throw refus.requete("Ce numéro sert à vous connecter : il ne peut pas être retiré. Vous pouvez le remplacer par un autre.");
   }
-  const [retrait] = await db.batch([
-    db.prepare("UPDATE utilisateurs SET telephone = NULL WHERE id = ?1 AND telephone IS NOT NULL").bind(utilisateurId),
+  if (!u?.telephone) {
+    await db.prepare("DELETE FROM verifications_telephone WHERE utilisateur_id = ?1").bind(utilisateurId).run();
+    return false;
+  }
+  await db.batch([
+    db.prepare("DELETE FROM telephones_comptes WHERE numero = ?1 AND utilisateur_id = ?2").bind(u.telephone, utilisateurId),
+    db.prepare("DELETE FROM empreintes_telephone WHERE numero = ?1 AND utilisateur_id = ?2").bind(u.telephone, utilisateurId),
     db.prepare("DELETE FROM verifications_telephone WHERE utilisateur_id = ?1").bind(utilisateurId),
-    db.prepare("DELETE FROM empreintes_telephone WHERE utilisateur_id = ?1").bind(utilisateurId),
+    db.prepare("UPDATE utilisateurs SET telephone = NULL WHERE id = ?1").bind(utilisateurId),
+    ...promouvoirSecondaire(db, utilisateurId),
   ]);
-  return (retrait?.meta.changes ?? 0) > 0;
+  return true;
 }

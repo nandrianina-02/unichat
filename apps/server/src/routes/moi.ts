@@ -1,5 +1,7 @@
 import { Hono, type Context } from "hono";
 import {
+  MESSAGE_TELEPHONE,
+  normaliserTelephone,
   schemaAjoutTelephone,
   schemaCodeTelephone,
   schemaMajProfil,
@@ -15,7 +17,16 @@ import { journaliser } from "../lib/evenements";
 import { enregistrerPhoto, lirePhotoEnvoyee, supprimerPhoto } from "../lib/photos";
 import { versMoi } from "../lib/profils";
 import { supprimerCompte } from "../lib/suppression";
-import { confirmerVerification, demanderVerification, retirerTelephone, verificationEnCours } from "../lib/telephone";
+import {
+  ajouterTelephoneSecondaire,
+  confirmerVerification,
+  demanderVerification,
+  demanderVerificationSecondaire,
+  numerosDe,
+  retirerTelephone,
+  retirerTelephoneSecondaire,
+  verificationEnCours,
+} from "../lib/telephone";
 import type { AppEnv } from "../types";
 import { exigerSession } from "./garde";
 import { COOKIE_SESSION, MINUTE, corpsJson, effacerCookie, ip, limiter } from "./outils";
@@ -28,7 +39,7 @@ async function moiActuel(c: Context<AppEnv>) {
   const u = await lireUtilisateur(c.env.DB, session.utilisateur_id);
   if (!u) throw refus.nonConnecte();
   const verification = await verificationEnCours(c.env.DB, u.id, c.get("deps").maintenant());
-  return versMoi(u, session.id, estAdmin(c.env, u.id), verification);
+  return versMoi(u, session.id, estAdmin(c.env, u.id), verification, await numerosDe(c.env.DB, u.id));
 }
 
 /** Un changement du compte notÃ© dans son activitÃ©, avec l'appareil qui l'a fait. */
@@ -149,6 +160,35 @@ moi.delete("/telephone/verification", async (c) => {
 
 moi.delete("/telephone", async (c) => {
   if (await retirerTelephone(c.env.DB, c.get("session").utilisateur_id)) await evenement(c, "telephone_retire").run();
+  return c.json(await moiActuel(c));
+});
+
+/*
+ * Second numéro (double SIM) : même mécanique de code, mêmes limites. Le
+ * numéro principal garde ses routes ci-dessus, inchangées.
+ */
+moi.post("/telephones", async (c) => {
+  const { numero } = await corpsJson(c, schemaAjoutTelephone);
+  const session = c.get("session");
+  await limiter(c, `telephone:${session.utilisateur_id}`, 5, 60 * MINUTE);
+  await limiter(c, `telephone-ip:${ip(c)}`, 20, 60 * MINUTE);
+  await demanderVerificationSecondaire(c.env, c.get("deps").recuperer, session.utilisateur_id, numero, c.get("deps").maintenant());
+  return c.json(await moiActuel(c));
+});
+
+moi.post("/telephones/verifier", async (c) => {
+  const { code } = await corpsJson(c, schemaCodeTelephone);
+  const session = c.get("session");
+  await limiter(c, `telephone-code:${session.utilisateur_id}`, 15, 10 * MINUTE);
+  await ajouterTelephoneSecondaire(c.env, c.get("deps").recuperer, session.utilisateur_id, code, c.get("deps").maintenant());
+  await evenement(c, "telephone_ajoute").run();
+  return c.json(await moiActuel(c));
+});
+
+moi.delete("/telephones/:numero", async (c) => {
+  const numero = normaliserTelephone(decodeURIComponent(c.req.param("numero")));
+  if (!numero) throw refus.requete(MESSAGE_TELEPHONE);
+  if (await retirerTelephoneSecondaire(c.env.DB, c.get("session").utilisateur_id, numero)) await evenement(c, "telephone_retire").run();
   return c.json(await moiActuel(c));
 });
 
