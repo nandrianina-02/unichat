@@ -8,8 +8,8 @@ export async function empreinteTelephone(numero: string): Promise<string> {
 }
 
 /**
- * Range l'empreinte d'un numéro de compte. La clé est le numéro : s'il a
- * changé de titulaire, la ligne passe au nouveau.
+ * Range l'empreinte d'un numÃ©ro de compte. La clÃ© est le numÃ©ro : s'il a
+ * changÃ© de titulaire, la ligne passe au nouveau.
  */
 export async function enregistrerEmpreinte(db: D1Database, utilisateurId: string, numero: string): Promise<void> {
   const empreinte = await empreinteTelephone(numero);
@@ -23,8 +23,8 @@ export async function enregistrerEmpreinte(db: D1Database, utilisateurId: string
 }
 
 /**
- * Rattrapage par la tâche planifiée : numéros (principaux et secondaires)
- * sans empreinte, puis empreintes dont le numéro n'appartient plus au compte.
+ * Rattrapage par la tÃ¢che planifiÃ©e : numÃ©ros (principaux et secondaires)
+ * sans empreinte, puis empreintes dont le numÃ©ro n'appartient plus au compte.
  * Par petits lots, pour rester dans le temps de calcul de l'offre gratuite.
  */
 export async function synchroniserEmpreintes(db: D1Database, lot = 200): Promise<number> {

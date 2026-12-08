@@ -164,8 +164,8 @@ moi.delete("/telephone", async (c) => {
 });
 
 /*
- * Second numéro (double SIM) : même mécanique de code, mêmes limites. Le
- * numéro principal garde ses routes ci-dessus, inchangées.
+ * Second numÃ©ro (double SIM) : mÃªme mÃ©canique de code, mÃªmes limites. Le
+ * numÃ©ro principal garde ses routes ci-dessus, inchangÃ©es.
  */
 moi.post("/telephones", async (c) => {
   const { numero } = await corpsJson(c, schemaAjoutTelephone);

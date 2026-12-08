@@ -17,7 +17,7 @@ export interface Moi {
   trouvableParEmail: boolean;
   /** Numéro vérifié par SMS (+261…), visible de soi seul ; il sert à être trouvé. */
   telephone: string | null;
-  /** Tous les num�ros v�rifi�s du compte (deux au plus, double SIM), le principal d'abord. */
+  /** Tous les numéros vérifiés du compte (deux au plus, double SIM), le principal d'abord. */
   telephones: string[];
   trouvableParTelephone: boolean;
   /** Comment ce compte s'ouvre : par Google, ou par son seul numéro de téléphone. */

@@ -67,7 +67,7 @@ export async function trouverOuCreerCompteTelephone(db: D1Database, numero: stri
     await enregistrerEmpreinte(db, id, numero);
     return id;
   } catch (erreur) {
-    // Deux validations simultanées du même numéro : la cl� primaire garde un seul compte.
+    // Deux validations simultanées du même numéro : la clé primaire garde un seul compte.
     if (!String(erreur).includes("UNIQUE")) throw erreur;
     const gagnant = await db.prepare("SELECT utilisateur_id AS id FROM telephones_comptes WHERE numero = ?1").bind(numero).first<{ id: string }>();
     if (!gagnant) throw erreur;
