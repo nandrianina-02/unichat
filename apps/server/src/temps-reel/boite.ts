@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
-import { envoyerFcm, lireCompteService } from "../lib/fcm";
+import { DUREE_VIE_APPEL_SECONDES, envoyerFcm, lireCompteService } from "../lib/fcm";
+import { autoriser } from "../lib/limites";
 import {
   FERMETURE_SESSION,
   LIMITES_GROUPE,
@@ -7,6 +8,7 @@ import {
   conversationGroupe,
   estGroupe,
   idGroupe,
+  APPELS_PAR_HEURE,
   TRAMES_RETIREES,
   schemaClient,
   type ContenuNotification,
@@ -36,7 +38,16 @@ export type NouvelleEntree = SansSeq<Entree>;
 const TRENTE_JOURS = 30 * 24 * 60 * 60 * 1000;
 const TAILLE_LOT = 500;
 const ENVOIS_MAX = 20;
+/**
+ * Les actions (réactions, votes, signalisation d'un appel : offre, réponse,
+ * candidats ICE, fin) sont courtes et rafalées : un appel en émet une
+ * trentaine en quelques secondes. Compteur à part, plus large, pour ne pas
+ * couper un appel ; il ne touche pas au plafond des messages, et ne coûte
+ * aucune écriture D1 (compteur en mémoire).
+ */
+const ACTIONS_MAX = 60;
 const FENETRE_ENVOIS = 10 * 1000;
+const HEURE = 60 * 60 * 1000;
 /** Membres d'un groupe gardés en mémoire : « écrit… » ne relit pas la base à chaque frappe. */
 const DUREE_CACHE_MEMBRES = 10 * 1000;
 /** Accusés de remise envoyés par passage : on reste sous la limite de sous-requêtes. */
@@ -313,7 +324,7 @@ export class Boite extends DurableObject<Bindings> {
   private async envoyerChiffre(ws: WebSocket, attache: Attache, m: Extract<MessageClient, { t: "chiffre" }>): Promise<void> {
     const maintenant = Date.now();
     const moi = attache.utilisateurId;
-    if (!this.autoriserEnvoi(attache.sessionId, maintenant)) {
+    if (!this.autoriserEnvoi(attache.sessionId, maintenant, m.genre)) {
       this.envoyer(ws, { t: "refuse", id: m.id, message: "Vous envoyez trop de messages. Patientez quelques secondes." });
       return;
     }
@@ -394,6 +405,23 @@ export class Boite extends DurableObject<Bindings> {
       return;
     }
 
+    // Offre d'appel : une seule écriture D1 par envoi marqué, et seulement s'il
+    // doit parvenir à quelqu'un (un envoi vers un contact qui m'a bloqué ne
+    // réveille personne). Placé après la détection du renvoi : une retransmission
+    // après coupure ne compte pas deux fois.
+    // Les appels se font à deux : dans un groupe, l'indice réveillerait chaque membre.
+    if (m.urgence && m.groupe) {
+      this.envoyer(ws, { t: "refuse", id: m.id, message: "L'indice d'urgence n'est accepté que dans une discussion à deux." });
+      return;
+    }
+    if (m.urgence && destinataires.length > 0) {
+      const limite = await autoriser(this.env.DB, `appel:${moi}`, APPELS_PAR_HEURE, HEURE, maintenant);
+      if (!limite.ok) {
+        this.envoyer(ws, { t: "refuse", id: m.id, message: "Trop d'appels récemment. Réessayez dans quelques minutes." });
+        return;
+      }
+    }
+
     // Chaque boîte ne reçoit que les clés de ses propres appareils.
     const enveloppe = (pour: string): EnveloppeChiffree => ({
       id: m.id,
@@ -403,6 +431,7 @@ export class Boite extends DurableObject<Bindings> {
       a: m.groupe ?? m.a!,
       ...(mentions?.length ? { mentions } : {}),
       genre: m.genre,
+      ...(m.urgence ? { urgence: m.urgence } : {}),
       corps: m.corps,
       cles: m.cles[pour] ?? {},
       le: maintenant,
@@ -490,6 +519,12 @@ export class Boite extends DurableObject<Bindings> {
         this.notifier(proprietaire, { conversation: e.conversation, de: e.de, mentions: e.mentions, resume: "Nouveau message", enveloppe: e }).catch(echec),
       );
     }
+    // Offre d'appel : réveil Finday d'urgence. Ni sourdine ni Web Push : une
+    // sonnerie qui attendrait la fin d'une sourdine n'aurait plus d'objet, et
+    // le web reçoit l'offre par son WebSocket.
+    if (entree.type === "chiffre" && entree.enveloppe.genre === "action" && entree.enveloppe.urgence === "appel" && entree.enveloppe.de !== proprietaire) {
+      this.ctx.waitUntil(this.reveillerFinday(proprietaire, entree.enveloppe.conversation, Date.now(), "appel").catch(echec));
+    }
   }
 
   /**
@@ -548,7 +583,7 @@ export class Boite extends DurableObject<Bindings> {
    * Réveil des appareils Finday de ce compte (sessions valables). Rien n'est
    * envoyé tant que le secret FCM_COMPTE_SERVICE n'est pas posé.
    */
-  private async reveillerFinday(moi: string, conversation: string, maintenant: number): Promise<void> {
+  private async reveillerFinday(moi: string, conversation: string, maintenant: number, urgence?: "appel"): Promise<void> {
     const compte = lireCompteService(this.env.FCM_COMPTE_SERVICE);
     if (!compte) return;
     const { results: jetons } = await this.env.DB.prepare(
@@ -559,7 +594,11 @@ export class Boite extends DurableObject<Bindings> {
       .all<{ jeton: string }>();
     await Promise.allSettled(
       jetons.map(async ({ jeton }) => {
-        const { jetonMort } = await envoyerFcm(compte, jeton, { type: "message", conversation }, (e, i) => fetch(e, i), maintenant);
+        // Appel : données sans identifiant de discussion (Finday se synchronise et lit
+        // l'offre), et durée de vie de 60 s, au-delà de laquelle l'offre serait périmée.
+        const { jetonMort } = urgence
+          ? await envoyerFcm(compte, jeton, { type: "appel" }, (e, i) => fetch(e, i), maintenant, DUREE_VIE_APPEL_SECONDES)
+          : await envoyerFcm(compte, jeton, { type: "message", conversation }, (e, i) => fetch(e, i), maintenant);
         if (jetonMort) await this.env.DB.prepare("DELETE FROM jetons_fcm WHERE jeton = ?1").bind(jeton).run();
       }),
     );
@@ -646,11 +685,12 @@ export class Boite extends DurableObject<Bindings> {
     this.sql.exec("INSERT OR REPLACE INTO etat (cle, valeur) VALUES ('vu_le', ?)", String(maintenant));
   }
 
-  private autoriserEnvoi(sessionId: string, maintenant: number): boolean {
-    const recents = (this.envoisRecents.get(sessionId) ?? []).filter((t) => maintenant - t < FENETRE_ENVOIS);
-    if (recents.length >= ENVOIS_MAX) return false;
+  private autoriserEnvoi(sessionId: string, maintenant: number, genre: "message" | "action"): boolean {
+    const cle = genre === "action" ? `${sessionId}:action` : sessionId;
+    const recents = (this.envoisRecents.get(cle) ?? []).filter((t) => maintenant - t < FENETRE_ENVOIS);
+    if (recents.length >= (genre === "action" ? ACTIONS_MAX : ENVOIS_MAX)) return false;
     recents.push(maintenant);
-    this.envoisRecents.set(sessionId, recents);
+    this.envoisRecents.set(cle, recents);
     return true;
   }
 

@@ -469,6 +469,50 @@ voix Opus, chiffrés de bout en bout par DTLS-SRTP.
 3. Vérifier : `GET /api/appels/ice` connecté doit renvoyer une entrée avec `username` et `credential`.
    Tant que les secrets manquent, seul STUN est servi.
 
+### Lot 2 (sonnerie application fermée)
+
+- **Indice de réveil** : l'enveloppe d'une `offre` d'appel porte en clair le champ
+  facultatif `urgence: "appel"` (le contenu reste chiffré). Le serveur réveille
+  alors les appareils Finday du destinataire avec un message Firebase de priorité
+  haute, de durée de vie 60 s, données `{ type: "appel" }`, au lieu du réveil
+  ordinaire. C'est la seule métadonnée ajoutée : le serveur apprend qu'un appel
+  est tenté, ce qu'il pouvait déjà déduire du trafic. Le champ est refusé sur
+  tout autre envoi qu'une action, et limité à 30 par heure et par compte.
+- **Finday** : à la réception de `{ type: "appel" }`, Finday se synchronise, lit
+  l'offre (ignorée si elle a plus de 45 s) et sonne : notification d'appel plein
+  écran (catégorie CALL, `setFullScreenIntent`), appel déclaré à Android par
+  Core-Telecom (`androidx.core:core-telecom`), service de premier plan de type
+  `phoneCall`. Les candidats ICE sont regroupés (envoi au plus toutes les
+  300 ms) pour rester sous les limites d'envoi du serveur.
+
+### Réalisation du lot 2 (serveur)
+
+- **Champ** : `urgence: "appel"` (littéral, facultatif) sur la trame client `chiffre`,
+  à côté de `genre`. Schéma `schemaClient` dans `packages/shared/src/temps-reel.ts`.
+  Exemple d'offre : `{ t: "chiffre", id, a, genre: "action", urgence: "appel", corps, cles }`.
+  Toute autre valeur, ou `genre: "message"` avec le champ, est refusée par
+  `{ t: "refuse", id, message: "L'indice d'urgence n'est accepté que sur une action." }`.
+  L'enveloppe remise au destinataire (`EnveloppeChiffree`) reprend `urgence`.
+- **Limite** : 30 envois marqués par heure et par compte (`APPELS_PAR_HEURE`), compteur D1
+  `limites` de clé `appel:<compte>`, une seule écriture par envoi marqué (aucune pour un renvoi
+  après coupure ni pour un contact qui a bloqué l'expéditeur). Au-delà :
+  `{ t: "refuse", id, message: "Trop d'appels récemment. Réessayez dans quelques minutes." }`.
+- **Réveil** : `apps/server/src/temps-reel/boite.ts`, méthode `reveillerFinday` (appelée par
+  `recevoir` dans la boîte du destinataire). Avec `urgence` : Firebase `data: { type: "appel" }`
+  (sans identifiant de discussion), priorité `HIGH`, `ttl: "60s"`
+  (`DUREE_VIE_APPEL_SECONDES`, `lib/fcm.ts`). Sans : `{ type: "message", conversation }`, un jour,
+  inchangé. Le réveil d'appel ignore la sourdine et ne déclenche pas de Web Push. Une action sans
+  `urgence` ne réveille personne, comme avant. Jetons morts oubliés dans les deux cas.
+- **Plafond d'envoi** : il existait un plafond de 20 envois par 10 s et par session (compteur en
+  mémoire de la boîte), commun aux messages et aux actions. Les candidats ICE groupés toutes les
+  300 ms en produisent jusqu'à une trentaine par 10 s, auxquels s'ajoutent offre, réponse,
+  `sonne` et `fin` : un appel risquait d'être coupé. Les actions ont maintenant un compteur à
+  part, à 60 par 10 s ; les messages restent à 20. Sans danger : les actions sont courtes et ne
+  créent aucun message visible, le compteur est en mémoire (aucune écriture D1), le plafond
+  par session reste en place, et l'abus d'appels est borné par les 30 par heure.
+- **Tests** : `apps/server/test/appels-urgence.test.ts` ; le faux Firebase est dans
+  `apps/server/vitest.config.ts` (compte de service factice, envois relus par `fcm-journal.test`).
+
 ### Lots suivants
 
 Lot 2 : sonnerie application fermée (FCM haute priorité, durée de vie courte,

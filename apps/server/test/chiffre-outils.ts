@@ -38,7 +38,7 @@ export async function inscrireCles(appareil: Appareil): Promise<void> {
 export async function trameChiffree(
   appareil: Appareil,
   moi: string,
-  d: { id?: string; a?: string; groupe?: string; comptes: string[]; genre?: "message" | "action"; mentions?: string[]; pour?: string },
+  d: { id?: string; a?: string; groupe?: string; comptes: string[]; genre?: "message" | "action"; mentions?: string[]; pour?: string; urgence?: "appel" },
 ): Promise<TrameChiffree> {
   const etat = (await (await appareil.appel("/api/cles")).json()) as EtatCles;
   const comptes = [...new Set([...d.comptes, moi])];
@@ -59,6 +59,7 @@ export async function trameChiffree(
     ...(d.pour ? { pour: d.pour } : {}),
     ...(d.mentions ? { mentions: d.mentions } : {}),
     genre: d.genre ?? "message",
+    ...(d.urgence ? { urgence: d.urgence } : {}),
     corps: "Q29udGVudUZhY3RpY2U",
     cles,
   };

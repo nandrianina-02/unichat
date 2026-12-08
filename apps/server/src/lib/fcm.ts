@@ -83,6 +83,9 @@ async function jetonAcces(compte: CompteService, recuperer: typeof fetch, mainte
 /** Durée de vie par défaut d'un message : un jour. Un appel entrant la réduit (60 s, docs/FINDAY.md §12) : sonner une minute après coup n'a pas de sens. */
 export const DUREE_VIE_FCM_DEFAUT = 86400;
 
+/** Durée de vie du réveil d'un appel entrant : au-delà d'une minute, l'offre est périmée (docs/FINDAY.md §12). */
+export const DUREE_VIE_APPEL_SECONDES = 60;
+
 /** Corps commun des envois : priorité haute pour réveiller le téléphone en veille. */
 async function poster(
   compte: CompteService,
