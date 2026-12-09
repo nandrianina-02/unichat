@@ -22,6 +22,7 @@ import {
   type ReglagesFinday,
   type SuiviCommandeFinday,
   type UtilisateurFinday,
+  type AppareilFindayAdmin,
   type TableauFinday,
   type TypeSyncFinday,
   type VersionPubliee,
@@ -512,6 +513,87 @@ export async function utilisateursFinday(db: D1Database, limite = 300): Promise<
     versionNom: l.version_nom,
     syncWeb: l.sync_web === 1,
     vuLe: l.vu_le,
+  }));
+}
+
+/** Marques en plusieurs mots : le premier mot seul ne suffirait pas (« HMD Global Nokia 6.1 Plus »). */
+const MARQUES_COMPOSEES = ["HMD Global", "Sony Ericsson"];
+
+/** Sépare la marque du modèle dans le nom déclaré par le téléphone (fabricant puis modèle). */
+export function separerAppareil(appareil: string): { marque: string; modele: string } {
+  const nom = appareil.trim().replace(/\s+/g, " ");
+  const composee = MARQUES_COMPOSEES.find((m) => nom.toLowerCase().startsWith(`${m.toLowerCase()} `));
+  const coupure = composee ? composee.length : nom.indexOf(" ");
+  if (coupure <= 0) return { marque: nom || "Inconnu", modele: "" };
+  const marque = nom.slice(0, coupure);
+  // Une marque tout en capitales (TECNO, REALME) est ramenée à la casse usuelle, sauf les sigles courts (ZTE, HMD).
+  const lisible = marque.length > 3 && marque === marque.toUpperCase() ? marque[0] + marque.slice(1).toLowerCase() : marque;
+  return { marque: lisible, modele: nom.slice(coupure + 1) };
+}
+
+/**
+ * Téléphones où Finday est connectée à un compte : ceux qui ont envoyé leur rapport
+ * de version et ceux qui n'ont qu'un jeton de réveil. Sessions encore valables
+ * seulement : un téléphone déconnecté ou réinstallé apparaît sous sa nouvelle session.
+ */
+export async function appareilsFinday(db: D1Database, maintenant: number, limite = 500): Promise<AppareilFindayAdmin[]> {
+  const { results } = await db
+    .prepare(
+      `WITH f AS (SELECT session_id FROM finday_appareils UNION SELECT session_id FROM jetons_fcm)
+       SELECT s.id, s.appareil, s.cree_le, s.vu_le AS session_vu,
+              u.id AS utilisateur_id, u.nom, u.pseudo,
+              a.version_code, a.version_nom, a.sync_web, a.vu_le AS rapport_vu,
+              EXISTS (SELECT 1 FROM jetons_fcm j WHERE j.session_id = s.id) AS notifications
+       FROM f JOIN sessions s ON s.id = f.session_id
+       JOIN utilisateurs u ON u.id = s.utilisateur_id
+       LEFT JOIN finday_appareils a ON a.session_id = s.id
+       WHERE s.revoquee_le IS NULL AND s.expire_le > ?1
+       ORDER BY MAX(s.vu_le, COALESCE(a.vu_le, 0)) DESC
+       LIMIT ?2`,
+    )
+    .bind(maintenant, limite)
+    .all<{
+      id: string;
+      appareil: string;
+      cree_le: number;
+      session_vu: number;
+      utilisateur_id: string;
+      nom: string;
+      pseudo: string | null;
+      version_code: number | null;
+      version_nom: string | null;
+      sync_web: number | null;
+      rapport_vu: number | null;
+      notifications: number;
+    }>();
+  // Numéros des comptes concernés, en une requête : le principal d'abord.
+  const comptes = [...new Set(results.map((l) => l.utilisateur_id))];
+  const numeros = new Map<string, string[]>();
+  for (let i = 0; i < comptes.length; i += 90) {
+    const lot = comptes.slice(i, i + 90);
+    const { results: lignes } = await db
+      .prepare(
+        `SELECT utilisateur_id, numero FROM telephones_comptes WHERE utilisateur_id IN (${lot.map((_, j) => `?${j + 1}`).join(", ")})
+         ORDER BY principal DESC, verifie_le`,
+      )
+      .bind(...lot)
+      .all<{ utilisateur_id: string; numero: string }>();
+    for (const l of lignes) numeros.set(l.utilisateur_id, [...(numeros.get(l.utilisateur_id) ?? []), l.numero]);
+  }
+  return results.map((l) => ({
+    id: l.id,
+    appareil: l.appareil,
+    ...separerAppareil(l.appareil),
+    utilisateurId: l.utilisateur_id,
+    nom: l.nom,
+    pseudo: l.pseudo,
+    numeros: numeros.get(l.utilisateur_id) ?? [],
+    versionCode: l.version_code,
+    versionNom: l.version_nom,
+    notifications: l.notifications === 1,
+    syncWeb: l.sync_web === 1,
+    connecteLe: l.cree_le,
+    vuLe: Math.max(l.session_vu, l.rapport_vu ?? 0),
   }));
 }
 

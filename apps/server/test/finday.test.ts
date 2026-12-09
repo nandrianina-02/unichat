@@ -6,6 +6,7 @@ import {
   QUOTA_OCTETS_FINDAY,
   type ActionAdmin,
   type UtilisateurFinday,
+  type AppareilFindayAdmin,
   type AnnonceFindayAdmin,
   type ConfigFinday,
   type Moi,
@@ -14,7 +15,7 @@ import {
   type TableauFinday,
   type VersionsFinday,
 } from "@unichat/shared";
-import { expirerCommandes } from "../src/lib/finday";
+import { expirerCommandes, separerAppareil } from "../src/lib/finday";
 import { HEURE, identite, preparer } from "./outils";
 
 type Contexte = Awaited<ReturnType<typeof preparer>>;
@@ -32,7 +33,7 @@ async function equipe() {
   const t = await preparer();
   // La base est partagée entre les tests : les réglages et le tableau sont globaux, on repart de zéro.
   await t.environnement.DB.batch(
-    ["finday_reglages", "finday_appareils", "finday_annonces", "finday_commandes", "finday_blocs", "finday_plantages"].map((table) => t.environnement.DB.prepare(`DELETE FROM ${table}`)),
+    ["finday_reglages", "finday_appareils", "jetons_fcm", "finday_annonces", "finday_commandes", "finday_blocs", "finday_plantages"].map((table) => t.environnement.DB.prepare(`DELETE FROM ${table}`)),
   );
   const admin = await personne(t, "admin");
   const ana = await personne(t, "ana");
@@ -55,6 +56,29 @@ describe("Finday : réveil à la publication d'une version", () => {
     expect((await publier("mauvaise")).status).toBe(404);
     // Sans compte de service Firebase dans l'environnement de test : rien n'est envoyé, sans erreur.
     expect((await publier("cle-ci-essai")).status).toBe(204);
+  });
+});
+
+describe("Finday : liste des appareils de l'administration", () => {
+  it("montre chaque téléphone Finday avec marque, modèle, compte et notifications", async () => {
+    const { t, admin, ana, bob } = await equipe();
+    await ana.appareil.appel("/api/finday/appareil", { method: "POST", json: { versionCode: 101, versionNom: "1.0.101", syncWeb: false } });
+    await ana.appareil.appel("/api/push/fcm", { method: "POST", json: { jeton: `jeton-ana-${crypto.randomUUID()}` } });
+    // Nom déclaré par le téléphone à la connexion (connexion native) : on le pose directement ici.
+    await t.environnement.DB.prepare("UPDATE sessions SET appareil = 'TECNO KL4' WHERE utilisateur_id = ?1").bind(ana.id).run();
+
+    const { appareils } = await json<{ appareils: AppareilFindayAdmin[] }>(await admin.appareil.appel("/api/admin/finday/appareils"));
+    const fiche = appareils.find((a) => a.utilisateurId === ana.id);
+    expect(fiche).toMatchObject({ marque: "Tecno", modele: "KL4", versionNom: "1.0.101", notifications: true, numeros: [] });
+    expect(appareils.some((a) => a.utilisateurId === bob.id)).toBe(false);
+    expect((await ana.appareil.appel("/api/admin/finday/appareils")).status).toBe(404);
+  });
+
+  it("sépare la marque du modèle", () => {
+    expect(separerAppareil("Samsung SM-A065F")).toEqual({ marque: "Samsung", modele: "SM-A065F" });
+    expect(separerAppareil("HMD Global Nokia 6.1 Plus")).toEqual({ marque: "HMD Global", modele: "Nokia 6.1 Plus" });
+    expect(separerAppareil("ZTE Z2359")).toEqual({ marque: "ZTE", modele: "Z2359" });
+    expect(separerAppareil("Pixel")).toEqual({ marque: "Pixel", modele: "" });
   });
 });
 

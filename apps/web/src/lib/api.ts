@@ -1,6 +1,7 @@
 import type {
   ActionAdmin,
   AnnonceFindayAdmin,
+  AppareilFindayAdmin,
   ConfigFinday,
   MetaBlocFinday,
   NouvelleAnnonceFinday,
@@ -190,6 +191,7 @@ export const api = {
     finday: {
       tableau: () => appel<TableauFinday>("/admin/finday/tableau"),
       utilisateurs: () => appel<{ utilisateurs: UtilisateurFinday[] }>("/admin/finday/utilisateurs"),
+      appareils: () => appel<{ appareils: AppareilFindayAdmin[] }>("/admin/finday/appareils"),
       plantages: () => appel<ReponsePlantagesFinday>("/admin/finday/plantages"),
       annonces: () => appel<{ annonces: AnnonceFindayAdmin[] }>("/admin/finday/annonces"),
       creerAnnonce: (annonce: NouvelleAnnonceFinday) => appel<void>("/admin/finday/annonces", json("POST", annonce)),

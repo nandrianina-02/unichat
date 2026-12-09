@@ -4,6 +4,7 @@ import { tracer, type Trace } from "../lib/admin";
 import { refus } from "../lib/erreurs";
 import {
   annoncesAdmin,
+  appareilsFinday,
   creerAnnonce,
   derniereVersion,
   ecrireReglages,
@@ -32,6 +33,8 @@ async function administrateur(c: Context<AppEnv>): Promise<Trace["admin"]> {
 adminFinday.get("/tableau", async (c) => c.json(await tableauFinday(c.env.DB, c.get("deps").maintenant())));
 
 adminFinday.get("/utilisateurs", async (c) => c.json({ utilisateurs: await utilisateursFinday(c.env.DB) }));
+
+adminFinday.get("/appareils", async (c) => c.json({ appareils: await appareilsFinday(c.env.DB, c.get("deps").maintenant()) }));
 
 adminFinday.get("/annonces", async (c) => c.json({ annonces: await annoncesAdmin(c.env.DB) }));
 

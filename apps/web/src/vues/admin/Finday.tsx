@@ -1,6 +1,6 @@
 import { ALERTE_ECRITURES_JOUR_FINDAY, schemaNouvelleAnnonceFinday, type AnnonceFindayAdmin, type ConfigFinday, type GroupePlantageFinday, type NouvelleAnnonceFinday, type TableauFinday, type VersionsFinday } from "@unichat/shared";
 import clsx from "clsx";
-import { Bell, Bug, ChevronDown, ChevronUp, Database, Link2, LoaderCircle, Megaphone, Send, Smartphone, Trash2, TriangleAlert, UsersRound } from "lucide-react";
+import { Bell, Bug, ChevronDown, ChevronUp, Database, Link2, LoaderCircle, Megaphone, MonitorSmartphone, Send, Smartphone, Trash2, TriangleAlert, UsersRound } from "lucide-react";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { Case } from "../../composants/Case";
 import { Interrupteur } from "../../composants/Interrupteur";
@@ -21,6 +21,7 @@ export function Finday({ onOuvrirCompte }: { onOuvrirCompte: (id: string) => voi
     <div className="space-y-12 pb-12">
       <SectionTableau />
       <SectionUtilisateurs onOuvrirCompte={onOuvrirCompte} />
+      <SectionAppareils onOuvrirCompte={onOuvrirCompte} />
       <SectionAnnonces />
       <SectionPlantages />
       <SectionReglages />
@@ -91,6 +92,89 @@ function SectionUtilisateurs({ onOuvrirCompte }: { onOuvrirCompte: (id: string) 
         </ul>
       )}
     </section>
+  );
+}
+
+// --- Appareils ---------------------------------------------------------------------
+
+function SectionAppareils({ onOuvrirCompte }: { onOuvrirCompte: (id: string) => void }) {
+  const { donnees, erreur } = useChargement(() => api.admin.finday.appareils(), "finday-appareils");
+  const [marque, setMarque] = useState<string | null>(null);
+  const liste = donnees?.appareils;
+  // Décompte par marque, la plus répandue d'abord : il sert aussi de filtre.
+  const marques = liste
+    ? [...liste.reduce((m, a) => m.set(a.marque, (m.get(a.marque) ?? 0) + 1), new Map<string, number>())].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    : [];
+  const visibles = liste?.filter((a) => marque === null || a.marque === marque);
+  return (
+    <section className="animate-rise stagger-2">
+      <Titre
+        icone={MonitorSmartphone}
+        detail="Téléphones où Finday est connectée à un compte, avec le nom déclaré par le téléphone. Un téléphone qui utilise Finday sans compte Internet ne contacte jamais le serveur et n'apparaît pas ici."
+      >
+        Appareils{liste ? ` (${nombre(liste.length)})` : ""}
+      </Titre>
+      {erreur ? (
+        <p className="text-sm text-danger">{erreur}</p>
+      ) : !liste || !visibles ? (
+        <Attente />
+      ) : liste.length === 0 ? (
+        <p className="py-3 text-[14px] text-texte-2">Aucun téléphone Finday connecté à un compte.</p>
+      ) : (
+        <>
+          <div className="mb-3 flex flex-wrap gap-x-4 gap-y-1.5 text-[13px]" role="group" aria-label="Filtrer par marque">
+            <BoutonMarque actif={marque === null} onClick={() => setMarque(null)}>
+              Toutes
+            </BoutonMarque>
+            {marques.map(([m, n]) => (
+              <BoutonMarque key={m} actif={marque === m} onClick={() => setMarque(marque === m ? null : m)}>
+                {m} <span className="text-texte-3">{n}</span>
+              </BoutonMarque>
+            ))}
+          </div>
+          <ul className="border-t border-bordure">
+            {visibles.map((a, i) => (
+              <li key={a.id} className={clsx("animate-fade border-b border-bordure", i < 6 && `stagger-${i + 1}`)}>
+                <button type="button" onClick={() => onOuvrirCompte(a.utilisateurId)} className="flex w-full items-center gap-4 px-1 py-3 text-left transition-colors hover:bg-survol">
+                  <Smartphone size={18} className="shrink-0 text-texte-3" aria-hidden="true" />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[14.5px] text-texte">
+                      {a.marque}
+                      {a.modele && <span className="text-texte-2"> {a.modele}</span>}
+                    </p>
+                    <p className="mt-0.5 truncate text-[12.5px] text-texte-3">
+                      {[
+                        a.pseudo ? `${a.nom} @${a.pseudo}` : a.nom,
+                        a.numeros.length > 0 ? a.numeros.join(", ") : "sans numéro",
+                        `vu ${dateHeure(a.vuLe)}`,
+                      ].join(" · ")}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
+                    {a.syncWeb && <Pastille ton="accent">Web</Pastille>}
+                    {!a.notifications && <Pastille ton="danger">Sans réveil</Pastille>}
+                    <Pastille>{a.versionNom ?? (a.versionCode !== null ? String(a.versionCode) : "Version inconnue")}</Pastille>
+                  </div>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </section>
+  );
+}
+
+function BoutonMarque({ actif, onClick, children }: { actif: boolean; onClick: () => void; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={actif}
+      className={clsx("border-b py-0.5 transition-colors", actif ? "border-primaire text-texte" : "border-transparent text-texte-2 hover:text-texte")}
+    >
+      {children}
+    </button>
   );
 }
 

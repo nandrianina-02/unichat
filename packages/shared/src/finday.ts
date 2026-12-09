@@ -221,6 +221,32 @@ export interface UtilisateurFinday {
   vuLe: number;
 }
 
+/**
+ * Un téléphone où Finday est connectée à un compte, pour la liste « Appareils »
+ * de l'administration. Un téléphone sans compte Internet ne contacte jamais le
+ * serveur : il n'y figure pas.
+ */
+export interface AppareilFindayAdmin {
+  /** Identifiant de la session : stable tant que le téléphone reste connecté. */
+  id: string;
+  /** Tel que le téléphone l'a déclaré à la connexion (« Samsung SM-A065F »). */
+  appareil: string;
+  marque: string;
+  modele: string;
+  utilisateurId: string;
+  nom: string;
+  pseudo: string | null;
+  /** Numéros rattachés au compte, le principal en premier ; vide pour un compte sans numéro. */
+  numeros: string[];
+  versionCode: number | null;
+  versionNom: string | null;
+  /** Le téléphone a un jeton de réveil : il reçoit les messages et appels Finday fermée. */
+  notifications: boolean;
+  syncWeb: boolean;
+  connecteLe: number;
+  vuLe: number;
+}
+
 export interface VersionPubliee {
   versionCode: number;
   versionName: string;

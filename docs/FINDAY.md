@@ -291,6 +291,7 @@ l'administration, chaque modification tracée par `tracer`) :
 | Méthode et chemin | Rôle |
 |---|---|
 | `GET /tableau` | appareils actifs (30 j), comptes distincts, répartition des versions `[{ code, nom, nombre }]`, comptes avec synchronisation web, blocs et taille stockés, commandes des 7 derniers jours par état |
+| `GET /appareils` | `{ appareils: AppareilFindayAdmin[] }` : un téléphone par session valable ayant un rapport de version ou un jeton de réveil ; marque et modèle tirés du nom déclaré à la connexion, compte, numéros rattachés (principal d'abord), version, réveil, synchronisation web. Un téléphone sans compte Internet n'y figure jamais |
 | `GET /annonces` | toutes, les plus récentes d'abord, avec cible (id et nom du compte) |
 | `POST /annonces` | `{ texte: { fr, en?, mg? }, lien?, cible?: id de compte, versionMin?, versionMax?, notifier: boolean }` |
 | `DELETE /annonces/:id` | retire l'annonce (`retiree_le`) |
