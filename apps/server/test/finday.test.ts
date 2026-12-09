@@ -295,9 +295,15 @@ describe("Finday : copies chiffrées", () => {
     expect((await json<{ majLe: number }>(await depot(ana, "sms/index", "QUJD"))).majLe).toBeGreaterThan(premier);
   });
 
+  it("accepte les blocs de photos et d'appareil (SIM)", async () => {
+    const { ana } = await equipe();
+    expect((await depot(ana, "photos/0")).status).toBe(200);
+    expect((await depot(ana, "appareil/sim")).status).toBe(200);
+  });
+
   it("refuse un type, un nom de bloc ou un contenu invalide", async () => {
     const { ana } = await equipe();
-    expect((await depot(ana, "photos/index")).status).toBe(400);
+    expect((await depot(ana, "inconnu/index")).status).toBe(400);
     expect((await depot(ana, "sms/un.bloc")).status).toBe(400);
     expect((await depot(ana, "sms/index", "pas du base64 !")).status).toBe(400);
   });

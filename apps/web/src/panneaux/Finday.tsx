@@ -35,10 +35,13 @@ import {
   nomAdresse,
   nomConversation,
   libelleMois,
+  initiale,
+  photoAdresses,
   type AppelFinday,
   type ConversationSms,
   type GroupeMois,
   type Noms,
+  type Photos,
 } from "../lib/finday";
 import { useDonneesFinday, type EtatFinday } from "../lib/finday-react";
 
@@ -200,6 +203,7 @@ function NouveauSms({ finday, onAnnuler, onOuvrir }: { finday: Pret; onAnnuler: 
   const conversations = useDonneesFinday(() => depot.conversations(), "conversations");
   const [saisie, setSaisie] = useState("");
   const [erreur, setErreur] = useState<string | null>(null);
+  const photos = useDonneesFinday(() => depot.photos(), "photos", 300_000);
   const noms: Noms = contacts.donnees ?? AUCUN_NOM;
   const propositions = useMemo(() => chercherContacts(noms, saisie), [noms, saisie]);
 
@@ -257,7 +261,7 @@ function NouveauSms({ finday, onAnnuler, onOuvrir }: { finday: Pret; onAnnuler: 
             onClick={() => choisir(p.adresse)}
             className={clsx("flex w-full items-center gap-3.5 px-3 py-2.5 text-left transition-colors hover:bg-survol md:px-4", `animate-fade stagger-${i + 1}`)}
           >
-            <Pastille groupe={false} taille={40} />
+            <Pastille groupe={false} taille={40} nom={p.nom} photo={photos.donnees?.get(p.adresse)} />
             <span className="min-w-0 flex-1">
               <span className="block truncate text-[15.5px] text-texte">{p.nom}</span>
               <span className="block truncate text-[13px] text-texte-2">{formaterAdresse(p.adresse)}</span>
@@ -320,6 +324,7 @@ export function AucuneDonnee({ className }: { className?: string }) {
 }
 
 const AUCUN_NOM: Noms = new Map();
+const AUCUNE_PHOTO: Photos = new Map();
 const normaliserTexte = (t: string) => t.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
 
 function Conversations({
@@ -336,7 +341,9 @@ function Conversations({
   const { depot } = finday;
   const conversations = useDonneesFinday(() => depot.conversations(), "conversations");
   const contacts = useDonneesFinday(() => depot.contacts(), "contacts", 120_000);
+  const photos = useDonneesFinday(() => depot.photos(), "photos", 300_000);
   const noms: Noms = contacts.donnees ?? AUCUN_NOM;
+  const vignettes: Photos = photos.donnees ?? AUCUNE_PHOTO;
 
   const texte = normaliserTexte(recherche.trim());
   const visibles = useMemo(
@@ -366,7 +373,7 @@ function Conversations({
               i < 6 && `animate-fade stagger-${i + 1}`,
             )}
           >
-            <Pastille groupe={c.a.length > 1} />
+            <Pastille groupe={c.a.length > 1} nom={nom} photo={photoAdresses(c.a, vignettes)} />
             <span className="min-w-0 flex-1 border-b border-bordure py-1.5">
               <span className="flex items-baseline justify-between gap-3">
                 <span className={clsx("truncate text-[16px] text-texte", c.n > 0 && "font-medium")}>{nom}</span>
@@ -388,12 +395,26 @@ function Conversations({
   );
 }
 
-/** Pastille ronde des correspondants : même gabarit que l'avatar des discussions, sans photo (Finday n'en synchronise pas). */
-export function Pastille({ groupe, taille = 48 }: { groupe: boolean; taille?: number }) {
+/**
+ * Pastille ronde des correspondants, au gabarit de l'avatar des discussions :
+ * la vignette du contact si le téléphone en a synchronisé une, sinon l'initiale
+ * de son nom, sinon un pictogramme (numéro seul, groupe).
+ */
+export function Pastille({ groupe, taille = 48, photo, nom }: { groupe: boolean; taille?: number; photo?: string; nom?: string }) {
+  const [cassee, setCassee] = useState(false);
   const Icone = groupe ? UsersRound : User;
+  const lettre = !groupe && nom ? initiale(nom) : null;
   return (
-    <span className="inline-flex shrink-0 items-center justify-center rounded-full bg-avatar" style={{ width: taille, height: taille }} aria-hidden="true">
-      <Icone className="text-avatar-icone" style={{ width: taille * 0.55, height: taille * 0.55 }} />
+    <span className="inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-avatar" style={{ width: taille, height: taille }} aria-hidden="true">
+      {photo && !cassee ? (
+        <img src={photo} alt="" width={taille} height={taille} onError={() => setCassee(true)} className="size-full object-cover" />
+      ) : lettre ? (
+        <span className="font-medium text-avatar-icone" style={{ fontSize: taille * 0.42 }}>
+          {lettre}
+        </span>
+      ) : (
+        <Icone className="text-avatar-icone" style={{ width: taille * 0.55, height: taille * 0.55 }} />
+      )}
     </span>
   );
 }

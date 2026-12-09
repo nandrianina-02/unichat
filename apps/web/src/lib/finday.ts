@@ -38,8 +38,40 @@ export interface MessageSms {
   t: string;
   /** MMS : le contenu multimédia reste sur le téléphone. */
   m?: boolean;
+  /** Emplacement (à partir de 1) de la SIM qui a envoyé ou reçu le message. */
   sim?: number;
+  /** Accusé de réception d'un message envoyé : r remis, x non remis. Absent tant que l'opérateur n'a rien rapporté. */
+  st?: "r" | "x";
 }
+
+/** SIM du téléphone (bloc `appareil/sim`, §3). */
+export interface SimFinday {
+  /** Emplacement, à partir de 1 : la valeur du champ `sim` des messages et des commandes. */
+  e: number;
+  /** Nom de la SIM ou de l'opérateur. */
+  n: string;
+  /** Numéro, quand le téléphone le connaît. */
+  t?: string;
+  /** SIM par défaut des SMS. */
+  p?: boolean;
+}
+
+interface BlocSims {
+  sims: SimFinday[];
+}
+
+/** Vignette d'un contact (bloc `photos/<i>`, §3) : JPEG en base64 standard. */
+export interface PhotoFinday {
+  t: string[];
+  j: string;
+}
+
+interface BlocPhotos {
+  photos: PhotoFinday[];
+}
+
+/** Vignettes par adresse normalisée, déjà sous forme d'URL « data: » prête pour une balise img. */
+export type Photos = ReadonlyMap<string, string>;
 
 export interface AppelFinday {
   id: string;
@@ -193,6 +225,16 @@ export function chercherContacts(noms: Noms, saisie: string, limite = 6): { adre
 export const nomAdresse = (adresse: string, noms: Noms) => noms.get(normaliser(adresse)) ?? formaterAdresse(adresse);
 export const nomConversation = (adresses: string[], noms: Noms) => adresses.map((a) => nomAdresse(a, noms)).join(", ") || "Inconnu";
 
+/** Vignette d'une conversation : seulement pour un correspondant unique, un groupe n'a pas de photo. */
+export const photoAdresses = (adresses: string[], photos: Photos): string | undefined =>
+  adresses.length === 1 ? photos.get(normaliser(adresses[0]!)) : undefined;
+
+/** Initiale du nom d'un contact ; rien quand le « nom » n'est qu'un numéro (l'avatar garde alors son pictogramme). */
+export function initiale(nom: string): string | null {
+  const premier = nom.trim().normalize("NFD").replace(/[̀-ͯ]/g, "").charAt(0);
+  return /\p{L}/u.test(premier) ? premier.toLocaleUpperCase("fr") : null;
+}
+
 // --- Lecture ---------------------------------------------------------------------------
 
 /** Les blocs d'un mois : un seul, ou plusieurs quand Finday a dû couper (`-2`, `-3`…). */
@@ -227,6 +269,8 @@ export class DepotFinday {
   private readonly cache = new Map<string, { majLe: number; valeur: unknown }>();
   private signatureContacts = "";
   private noms: Noms = new Map();
+  private signaturePhotos = "";
+  private vignettes: Photos = new Map();
 
   constructor(identite: IdentitePrivee) {
     this.cle = cleSync(identite);
@@ -282,6 +326,36 @@ export class DepotFinday {
     return noms;
   }
 
+  /**
+   * Vignettes des contacts. Le contenu vient d'un bloc déchiffré mais reste une
+   * donnée externe : seul du base64 est accepté dans l'URL, jamais autre chose.
+   */
+  async photos(): Promise<Photos> {
+    const metas = (await this.lister("photos")).sort((a, b) => a.bloc.localeCompare(b.bloc, "fr", { numeric: true }));
+    const signature = metas.map((m) => `${m.bloc}:${m.majLe}`).join("|");
+    if (signature === this.signaturePhotos) return this.vignettes;
+    const blocs = await Promise.all(metas.map((m) => this.lire<BlocPhotos>("photos", m.bloc, m.majLe)));
+    const vignettes = new Map<string, string>();
+    for (const bloc of blocs) {
+      for (const photo of bloc?.photos ?? []) {
+        if (typeof photo.j !== "string" || !/^[A-Za-z0-9+/]+={0,2}$/.test(photo.j)) continue;
+        const url = `data:image/jpeg;base64,${photo.j}`;
+        for (const tel of photo.t) if (!vignettes.has(normaliser(tel))) vignettes.set(normaliser(tel), url);
+      }
+    }
+    this.signaturePhotos = signature;
+    this.vignettes = vignettes;
+    return vignettes;
+  }
+
+  /** SIM du téléphone ; liste vide tant qu'il ne les a pas publiées (ancienne version de Finday). */
+  async sims(): Promise<SimFinday[]> {
+    const meta = (await this.lister("appareil")).find((b) => b.bloc === "sim");
+    if (!meta) return [];
+    const bloc = await this.lire<BlocSims>("appareil", "sim", meta.majLe);
+    return [...(bloc?.sims ?? [])].filter((s) => Number.isInteger(s.e) && s.e >= 1 && s.e <= 4).sort((a, b) => a.e - b.e);
+  }
+
   /** Mois disponibles d'une conversation, du plus récent au plus ancien. */
   async moisConversation(c: string): Promise<GroupeMois[]> {
     const metas: { mois: string; meta: MetaBlocFinday }[] = [];
@@ -321,11 +395,15 @@ export class DepotFinday {
     return blocs.reduce<number | null>((max, b) => (max === null || b.majLe > max ? b.majLe : max), null);
   }
 
-  /** Confie un SMS au téléphone : la commande part chiffrée, c'est lui qui l'envoie avec sa SIM. */
-  async envoyer(adresses: string[], texte: string): Promise<{ id: string; creeLe: number }> {
+  /**
+   * Confie un SMS au téléphone : la commande part chiffrée, c'est lui qui
+   * l'envoie. `sim` : emplacement de la SIM voulue (§4) ; sans lui, SIM par défaut.
+   */
+  async envoyer(adresses: string[], texte: string, sim?: number): Promise<{ id: string; creeLe: number }> {
     const id = crypto.randomUUID();
     const creeLe = Date.now();
-    const donnees = await chiffrerCommande(await this.cle, id, { v: 1, type: "sms", a: adresses, t: texte, d: Date.now() });
+    const contenu = { v: 1, type: "sms", a: adresses, t: texte, d: Date.now(), ...(sim ? { sim } : {}) };
+    const donnees = await chiffrerCommande(await this.cle, id, contenu);
     await api.finday.creerCommande(id, donnees);
     return { id, creeLe };
   }

@@ -83,13 +83,22 @@ correspondants. Seul Finday calcule `c` ; le web le lit dans l'index.
 
   ```json
   { "v": 1, "c": "9f2a…", "messages": [
-    { "id": "s1234", "d": 1733500000000, "b": "r", "t": "Texte", "m": false, "sim": 1 }
+    { "id": "s1234", "d": 1733500000000, "b": "r", "t": "Texte", "m": false, "sim": 1 },
+    { "id": "s1235", "d": 1733500060000, "b": "e", "t": "Réponse", "sim": 2, "st": "r" }
   ] }
   ```
   `id` : `s` + identifiant SMS du téléphone, ou `m` + identifiant MMS ;
   `b` : `r` reçu, `e` envoyé, `a` en cours d'envoi, `x` échec ;
   `m` : vrai pour un MMS (le web affiche « Pièce jointe, voir sur le
-  téléphone » à côté de son texte) ; `sim` : emplacement de la SIM, facultatif.
+  téléphone » à côté de son texte) ; `sim` : emplacement de la SIM (à partir
+  de 1, la même valeur que dans `appareil/sim` et dans les commandes),
+  facultatif ;
+  `st` : accusé de réception d'un SMS **envoyé** (`b` = `e`) : `r` remis,
+  `x` non remis. Absent tant que l'opérateur n'a rien rapporté : le web
+  affiche alors « Envoyé ». Jamais présent sur un message reçu ni sur un MMS.
+  États affichés par le web sous une bulle envoyée : `a` « En cours
+  d'envoi », `e` sans `st` « Envoyé », `e` + `st:"r"` « Remis », `x` « Échec
+  d'envoi », `e` + `st:"x"` « Échec de remise ».
 
 Historique envoyé : douze mois au plus, du plus récent au plus ancien.
 
@@ -110,8 +119,46 @@ Historique envoyé : douze mois au plus, du plus récent au plus ancien.
   ```json
   { "v": 1, "contacts": [ { "n": "Rakoto", "t": ["+261341234567"] } ] }
   ```
-  Le web s'en sert pour remplacer un numéro par un nom. Rien d'autre (pas de
-  photo, pas d'adresse).
+  Le web s'en sert pour remplacer un numéro par un nom. Rien d'autre (pas
+  d'adresse ; les photos ont leur type, ci-dessous).
+
+### type `photos`
+
+- Blocs `<i>` (0, 1, 2…) de 30 vignettes au plus, triées par premier numéro :
+
+  ```json
+  { "v": 1, "photos": [ { "t": ["+261341234567"], "j": "/9j/4AAQSkZJRg…" } ] }
+  ```
+  `t` : numéros normalisés du contact (le web rapproche la vignette d'un
+  correspondant par n'importe lequel) ; `j` : JPEG en **base64 standard**
+  (avec `+` et `/`, pas la variante « URL » des blocs chiffrés), carré de
+  96 px, qualité réduite jusqu'à 6 000 octets au plus. Une photo plus lourde
+  est laissée de côté. Au plus 300 vignettes par compte (10 blocs de
+  250 Kio environ en clair) : au pire 300 × 6 000 octets, deux fois en
+  base64, soit environ 3,2 Mio sur les 20 Mio du quota.
+
+  Finday ne relit une photo que si elle a changé (identifiant de photo du
+  contact) et le bloc n'est redéposé que si son contenu a changé (empreinte,
+  comme tous les blocs). Un contact sans photo n'a pas d'entrée : le web
+  affiche l'initiale de son nom, ou un pictogramme pour un numéro seul ou un
+  groupe. Un groupe n'a jamais de vignette.
+
+### type `appareil`
+
+- Bloc `sim` : les SIM du téléphone.
+
+  ```json
+  { "v": 1, "sims": [
+    { "e": 1, "n": "Telma", "t": "+261341234567", "p": true },
+    { "e": 2, "n": "Orange" }
+  ] }
+  ```
+  `e` : emplacement, à partir de 1 (valeur du champ `sim` des messages et des
+  commandes) ; `n` : opérateur ou nom de la SIM ; `t` : numéro, seulement s'il
+  est connu d'Android (souvent vide) ; `p` : SIM par défaut des SMS. La liste
+  est vide quand aucune SIM n'est insérée ; le bloc n'est pas publié si
+  l'autorisation de lire l'état du téléphone manque. Avec une seule SIM, le
+  web ne montre pas de sélecteur.
 
 Taille d'un bloc chiffré : 512 Kio au plus (base64). Au-delà, Finday coupe le
 bloc mensuel en `<c>-<AAAAMM>-2`, `-3`…
@@ -121,8 +168,15 @@ bloc mensuel en `<c>-<AAAAMM>-2`, `-3`…
 Contenu clair d'une commande d'envoi :
 
 ```json
-{ "v": 1, "type": "sms", "a": ["+261341234567"], "t": "Texte du message", "d": 1733500000000 }
+{ "v": 1, "type": "sms", "a": ["+261341234567"], "t": "Texte du message", "d": 1733500000000, "sim": 2 }
 ```
+
+`sim` (facultatif) : emplacement de la SIM qui envoie, de 1 à 4, tel que
+publié dans `appareil/sim`. Absent : SIM par défaut des SMS du téléphone. Le
+web ne l'envoie que si le téléphone a publié plusieurs SIM. Une valeur
+présente mais invalide est refusée (`echec`) ; si la SIM demandée n'est plus
+dans le téléphone, la commande passe en `echec` plutôt que de partir par une
+autre SIM, qui ferait apparaître un numéro non voulu.
 
 `d` : date de création en millisecondes, chiffrée avec le reste. Le téléphone
 refuse une commande dont `d` a plus de 24 heures ou est dans le futur de plus
@@ -138,11 +192,26 @@ Déroulé :
 2. Le serveur range la commande (`attente`) et réveille les appareils Finday
    du compte par Firebase : données `{ "type": "finday_commande" }`.
 3. Finday lit `GET /api/finday/commandes`, déchiffre, envoie le SMS avec la
-   SIM par défaut, puis `POST /api/finday/commandes/:id` avec
-   `{ "etat": "faite" }` ou `{ "etat": "echec" }`, et resynchronise la
-   conversation.
+   SIM demandée (`sim`, sinon la SIM par défaut), puis
+   `POST /api/finday/commandes/:id` avec `{ "etat": "faite" }` ou
+   `{ "etat": "echec" }`, et resynchronise la conversation. `faite` signifie
+   « confié au réseau » ; l'état réel du SMS (envoyé, remis, échec) vient
+   ensuite par le champ `b` / `st` du bloc de messages.
 4. Le web suit l'état par `GET /api/finday/commandes/:id` (toutes les 3 s,
    deux minutes au plus) ; au-delà, il affiche « Téléphone injoignable ».
+
+### Synchronisation application fermée
+
+Le réveil Firebase `finday_commande` exécute la commande même Finday fermée
+(l'application est lancée par le service de messagerie). Les blocs, eux, ne
+dépendaient que des observateurs de la base SMS, actifs seulement quand
+Finday tourne, et d'un travail périodique de 6 h. Finday déclenche donc aussi
+une synchronisation rapide (WorkManager « expedited », réseau requis) quand
+le téléphone change : SMS reçu, SMS envoyé, échoué ou remis (accusés de
+l'opérateur), appel terminé, commande du web exécutée. Les déclenchements
+rapprochés se fondent en une passe (6 s d'attente, trois passes au plus par
+travail) ; rien n'est déclenché si la synchronisation est désactivée. Le web
+n'a rien à faire de plus : il relit les blocs toutes les 20 à 30 s.
 
 Une commande en attente depuis plus de 24 heures passe en `expiree` et n'est
 plus exécutée (le téléphone vérifie aussi la date).
@@ -212,7 +281,7 @@ Côté utilisateur (`/api/finday`) :
 | `GET /commandes/:id` | `{ id, etat, creeLe, traiteeLe }` |
 | `POST /commandes/:id` | `{ etat: "faite" | "echec" }` → 204 |
 
-`type` ∈ `sms`, `appels`, `contacts` ; `bloc` : `^[A-Za-z0-9_-]{1,64}$`.
+`type` ∈ `sms`, `appels`, `contacts`, `photos`, `appareil` ; `bloc` : `^[A-Za-z0-9_-]{1,64}$`.
 Si le réglage `sync_web` vaut `0`, `PUT /sync` et `POST /commandes` répondent
 503 `finday_sync_coupee`.
 

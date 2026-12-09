@@ -6,7 +6,11 @@ import { z } from "zod";
  * d'envoi du web vers le téléphone. Contrat complet : docs/FINDAY.md.
  */
 
-export const TYPES_SYNC_FINDAY = ["sms", "appels", "contacts"] as const;
+/**
+ * `photos` : vignettes de contacts ; `appareil` : état du téléphone (liste de
+ * ses SIM). Le serveur les traite comme les autres blocs, sans les lire.
+ */
+export const TYPES_SYNC_FINDAY = ["sms", "appels", "contacts", "photos", "appareil"] as const;
 export type TypeSyncFinday = (typeof TYPES_SYNC_FINDAY)[number];
 
 export const MOTIF_BLOC_FINDAY = /^[A-Za-z0-9_-]{1,64}$/;

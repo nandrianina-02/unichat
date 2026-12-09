@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { ArrowLeft, CircleCheck, Clock, Hourglass, Lock, LoaderCircle, Paperclip, SendHorizontal, TriangleAlert, WifiOff } from "lucide-react";
+import { ArrowLeft, CardSim, CircleCheck, Clock, Hourglass, Lock, LoaderCircle, Paperclip, Send, SendHorizontal, TriangleAlert, WifiOff, type LucideIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BoutonIcone } from "../composants/BoutonIcone";
 import { TexteMessage } from "../composants/TexteMessage";
@@ -10,11 +10,14 @@ import {
   formaterAdresse,
   messageFinday,
   nomConversation,
+  photoAdresses,
   suivreCommande,
   type ConversationSms,
   type MessageSms,
   type Noms,
+  type Photos,
   type ResultatCommande,
+  type SimFinday,
 } from "../lib/finday";
 import { useDonneesFinday, type EtatFinday } from "../lib/finday-react";
 import { heureCourte, jourMessage } from "../lib/format";
@@ -28,6 +31,8 @@ const LONGUEUR_MAX = 1000;
 const MESSAGES_MINIMUM = 15;
 
 const AUCUN_NOM: Noms = new Map();
+const AUCUNE_SIM: SimFinday[] = [];
+const AUCUNE_PHOTO: Photos = new Map();
 
 /** Envoi confié au téléphone, tant que le message n'est pas revenu dans la synchronisation. */
 interface Envoi {
@@ -59,6 +64,13 @@ export function FilFinday({ finday, conversation: c, onFermer, onBasculer }: Pro
   const { depot, config, majConfig } = finday;
   const contacts = useDonneesFinday(() => depot.contacts(), "contacts", 120_000);
   const noms: Noms = contacts.donnees ?? AUCUN_NOM;
+  const photos = useDonneesFinday(() => depot.photos(), "photos", 300_000);
+  // Les SIM changent rarement (carte retirée, SIM par défaut modifiée) : un contrôle toutes les cinq minutes suffit.
+  const simsLues = useDonneesFinday(() => depot.sims(), "sims", 300_000);
+  const sims = simsLues.donnees ?? AUCUNE_SIM;
+  const [simChoisie, setSimChoisie] = useState<number | null>(null);
+  // Tant que rien n'est choisi, la SIM par défaut du téléphone ; une SIM retirée entre-temps n'est plus proposée.
+  const sim = sims.find((s) => s.e === simChoisie)?.e ?? sims.find((s) => s.p)?.e ?? sims[0]?.e;
   const [mois, setMois] = useState(1);
   const [envois, setEnvois] = useState<Envoi[]>([]);
   const zone = useRef<HTMLDivElement>(null);
@@ -141,7 +153,8 @@ export function FilFinday({ finday, conversation: c, onFermer, onBasculer }: Pro
 
   async function envoyer(texte: string): Promise<string | null> {
     try {
-      const { id, creeLe } = await depot.envoyer(c.a, texte);
+      // La SIM n'est transmise que lorsque le téléphone en a plusieurs : avec une seule, le choix n'a pas de sens.
+      const { id, creeLe } = await depot.envoyer(c.a, texte, sims.length > 1 ? sim : undefined);
       proche.current = true;
       setEnvois((liste) => [...liste, { id, texte, creeLe, etat: "envoi" }]);
       const majEtat = (etat: ResultatCommande) => setEnvois((liste) => liste.map((e) => (e.id === id ? { ...e, etat } : e)));
@@ -167,7 +180,7 @@ export function FilFinday({ finday, conversation: c, onFermer, onBasculer }: Pro
         <BoutonIcone libelle="Retour" onClick={onFermer} className="md:hidden">
           <ArrowLeft size={22} />
         </BoutonIcone>
-        <Pastille groupe={c.a.length > 1} taille={40} />
+        <Pastille groupe={c.a.length > 1} taille={40} nom={nom} photo={photoAdresses(c.a, photos.donnees ?? AUCUNE_PHOTO)} />
         <span className="min-w-0 flex-1 pl-1">
           <span className="block truncate text-[16px] text-texte">{nom}</span>
           <span className="block truncate text-[13px] text-texte-2">{nom === numeros ? "SMS du téléphone" : numeros}</span>
@@ -220,7 +233,7 @@ export function FilFinday({ finday, conversation: c, onFermer, onBasculer }: Pro
                   <span className="rounded-lg bg-panneau/90 px-3 py-1 text-[12.5px] text-texte-2 shadow-sm">{l.jour}</span>
                 </div>
               ) : (
-                <Bulle key={l.message.id} message={l.message} premier={l.premier} />
+                <Bulle key={l.message.id} message={l.message} premier={l.premier} multiSim={sims.length > 1} />
               ),
             )}
           </>
@@ -230,14 +243,28 @@ export function FilFinday({ finday, conversation: c, onFermer, onBasculer }: Pro
         ))}
       </div>
 
-      <Saisie coupee={coupee} onEnvoyer={envoyer} />
+      <Saisie coupee={coupee} onEnvoyer={envoyer} sims={sims} sim={sim} onSim={setSimChoisie} />
     </section>
   );
 }
 
-function Bulle({ message: m, premier }: { message: MessageSms; premier: boolean }) {
+/**
+ * État d'un SMS envoyé d'après le téléphone : en cours, envoyé au réseau,
+ * remis (accusé de l'opérateur), ou en échec. Le « Remis » n'apparaît que si
+ * l'opérateur a rapporté l'accusé : sans lui on s'en tient à « Envoyé ».
+ */
+function etatMessage(m: MessageSms): { libelle: string; icone: LucideIcon; alerte: boolean } | null {
+  if (m.b === "r") return null;
+  if (m.b === "x") return { libelle: "Échec d'envoi", icone: TriangleAlert, alerte: true };
+  if (m.b === "a") return { libelle: "En cours d'envoi", icone: Clock, alerte: false };
+  if (m.st === "x") return { libelle: "Échec de remise", icone: TriangleAlert, alerte: true };
+  if (m.st === "r") return { libelle: "Remis", icone: CircleCheck, alerte: false };
+  return { libelle: "Envoyé", icone: Send, alerte: false };
+}
+
+function Bulle({ message: m, premier, multiSim }: { message: MessageSms; premier: boolean; multiSim: boolean }) {
   const mien = m.b !== "r";
-  const echec = m.b === "x";
+  const etat = etatMessage(m);
   return (
     <div className={clsx("flex px-3 md:px-[7%]", mien ? "justify-end" : "justify-start", premier ? "mt-2" : "mt-0.5")}>
       <div
@@ -258,14 +285,10 @@ function Bulle({ message: m, premier }: { message: MessageSms; premier: boolean 
           </p>
         )}
         <span className="mt-0.5 flex items-center justify-end gap-1.5 text-[11px] text-texte-2">
-          {m.b === "a" && (
-            <>
-              <Clock size={12} aria-hidden="true" /> En cours d'envoi
-            </>
-          )}
-          {echec && (
-            <span className="flex items-center gap-1 text-danger">
-              <TriangleAlert size={12} aria-hidden="true" /> Échec d'envoi
+          {multiSim && m.sim && <span>SIM {m.sim}</span>}
+          {etat && (
+            <span className={clsx("flex items-center gap-1", etat.alerte && "text-danger")}>
+              <etat.icone size={12} aria-hidden="true" /> {etat.libelle}
             </span>
           )}
           {heureCourte(m.d)}
@@ -274,6 +297,8 @@ function Bulle({ message: m, premier }: { message: MessageSms; premier: boolean 
     </div>
   );
 }
+
+const libelleSim = (s: SimFinday) => `SIM ${s.e} · ${s.n}${s.t ? ` (${formaterAdresse(s.t)})` : ""}`;
 
 /** Vrai quand la commande attend le téléphone depuis plus de 30 s (avant le délai d'injoignabilité). */
 function useTelephoneLent(envoi: Envoi): boolean {
@@ -310,7 +335,19 @@ function BulleEnvoi({ envoi: e }: { envoi: Envoi }) {
   );
 }
 
-function Saisie({ coupee, onEnvoyer }: { coupee: boolean; onEnvoyer: (texte: string) => Promise<string | null> }) {
+function Saisie({
+  coupee,
+  onEnvoyer,
+  sims,
+  sim,
+  onSim,
+}: {
+  coupee: boolean;
+  onEnvoyer: (texte: string) => Promise<string | null>;
+  sims: SimFinday[];
+  sim: number | undefined;
+  onSim: (emplacement: number) => void;
+}) {
   const [texte, setTexte] = useState("");
   const [enCours, setEnCours] = useState(false);
   const [erreur, setErreur] = useState<string | null>(null);
@@ -348,6 +385,24 @@ function Saisie({ coupee, onEnvoyer }: { coupee: boolean; onEnvoyer: (texte: str
         <p role="alert" className="animate-fade px-4 pt-2.5 text-[13px] text-danger">
           {erreur}
         </p>
+      )}
+      {sims.length > 1 && (
+        <label className="animate-fade flex items-center gap-2 px-4 pt-2.5 text-[13px] text-texte-2">
+          <CardSim size={16} aria-hidden="true" />
+          Envoyer avec
+          <select
+            value={sim}
+            onChange={(e) => onSim(Number(e.target.value))}
+            aria-label="SIM qui envoie le SMS"
+            className="max-w-[60%] truncate rounded-md bg-champ px-2 py-1 text-[13px] text-texte outline-none focus-visible:ring-2 focus-visible:ring-primaire/40"
+          >
+            {sims.map((s) => (
+              <option key={s.e} value={s.e}>
+                {libelleSim(s)}
+              </option>
+            ))}
+          </select>
+        </label>
       )}
       <div className="flex items-end gap-2 px-3 py-2.5 md:px-4">
         <div className="flex min-h-[42px] flex-1 items-center rounded-lg bg-panneau px-3.5 py-[10px]">
