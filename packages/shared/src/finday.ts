@@ -167,23 +167,43 @@ export interface AnnonceFindayAdmin extends AnnonceFinday {
   retireeLe: number | null;
 }
 
+/** Plafond d'écritures D1 de l'offre gratuite, pour tout le service. */
+export const LIMITE_ECRITURES_JOUR_D1 = 100_000;
+
 export const schemaReglagesFinday = z
   .object({
     versionMin: z.number().int().min(0).max(100_000_000).optional(),
     messagerieInternet: z.boolean().optional(),
     syncWeb: z.boolean().optional(),
+    /** Seuil d'alerte du stockage, en pourcentage du budget de Finday. */
+    seuilStockage: z.number().int().min(10).max(100).optional(),
+    /** Seuil d'alerte des écritures estimées sur 24 h. */
+    seuilEcritures: z.number().int().min(1_000).max(LIMITE_ECRITURES_JOUR_D1).optional(),
   })
   .strict();
 export type ReglagesFinday = z.infer<typeof schemaReglagesFinday>;
 
+/** Fenêtre d'observation du tableau de bord et de l'activité. */
+export const PERIODES_FINDAY = ["24h", "7j", "30j"] as const;
+export type PeriodeFinday = (typeof PERIODES_FINDAY)[number];
+export const schemaPeriodeFinday = z.enum(PERIODES_FINDAY).catch("30j");
+
+/** Normal sous 75 % du seuil, avertissement au-delà, critique une fois le seuil atteint. */
+export type NiveauQuota = "normal" | "avertissement" | "critique";
+
 export interface TableauFinday {
+  periode: PeriodeFinday;
+  /** Appareils vus dans la période (rapport de version), plus ceux qui n'ont qu'un jeton de réveil. */
   appareilsActifs: number;
+  /** Parmi eux, ceux qui n'ont pas de jeton de réveil : rien ne leur arrive Finday fermée. */
+  appareilsSansReveil: number;
   comptes: number;
   versions: { code: number; nom: string; nombre: number }[];
   comptesSyncWeb: number;
   blocs: number;
   octets: number;
-  commandes7j: Record<EtatCommandeFinday, number>;
+  /** Commandes du web créées dans la période, par état. */
+  commandes: Record<EtatCommandeFinday, number>;
   quotas: QuotasFinday;
 }
 
@@ -202,8 +222,37 @@ export interface QuotasFinday {
   grosComptes: GrosCompteFinday[];
   /** Blocs écrits dans les dernières 24 h : estimation basse des écritures D1 de Finday. */
   ecritures24h: number;
+  limiteEcritures: number;
+  /** Seuils d'alerte en vigueur (réglables) : part du budget et nombre d'écritures par jour. */
+  seuilStockage: number;
+  seuilEcritures: number;
+  niveauStockage: NiveauQuota;
+  niveauEcritures: NiveauQuota;
   alerteStockage: boolean;
   alerteEcritures: boolean;
+}
+
+/** Une version de Finday publiée, et le nombre d'appareils actifs (30 j) qui l'ont aujourd'hui. */
+export interface PublicationFinday {
+  versionCode: number;
+  versionNom: string;
+  /** Date de publication (signalée par la CI) ou, à défaut, date où le serveur l'a constatée. */
+  le: number;
+  source: "ci" | "constatee";
+  appareils: number;
+}
+
+export type StatutEvenementFinday = "ok" | "attente" | "erreur" | "info";
+
+/** Un événement de l'activité récente : jamais de contenu de SMS, de commande ni de bloc. */
+export interface EvenementFinday {
+  type: "commande" | "synchronisation" | "plantage" | "publication" | "annonce" | "reglages" | "appareil";
+  le: number;
+  titre: string;
+  detail: string | null;
+  statut: StatutEvenementFinday;
+  /** Compte concerné, pour ouvrir sa fiche. */
+  compteId: string | null;
 }
 
 /** Un compte qui utilise Finday, pour la liste de l'administration. */
@@ -256,4 +305,6 @@ export interface VersionPubliee {
 export interface VersionsFinday {
   derniere: VersionPubliee | null;
   versionMin: number;
+  /** Publications connues du serveur, la plus récente d'abord. */
+  historique: PublicationFinday[];
 }

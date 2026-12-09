@@ -3,6 +3,8 @@ import type {
   AnnonceFindayAdmin,
   AppareilFindayAdmin,
   ConfigFinday,
+  EvenementFinday,
+  PeriodeFinday,
   MetaBlocFinday,
   NouvelleAnnonceFinday,
   ReglagesFinday,
@@ -189,7 +191,8 @@ export const api = {
 
   admin: {
     finday: {
-      tableau: () => appel<TableauFinday>("/admin/finday/tableau"),
+      tableau: (periode: PeriodeFinday = "30j") => appel<TableauFinday>(`/admin/finday/tableau?periode=${periode}`),
+      activite: (periode: PeriodeFinday = "30j") => appel<{ evenements: EvenementFinday[] }>(`/admin/finday/activite?periode=${periode}`),
       utilisateurs: () => appel<{ utilisateurs: UtilisateurFinday[] }>("/admin/finday/utilisateurs"),
       appareils: () => appel<{ appareils: AppareilFindayAdmin[] }>("/admin/finday/appareils"),
       plantages: () => appel<ReponsePlantagesFinday>("/admin/finday/plantages"),

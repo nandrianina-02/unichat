@@ -52,12 +52,13 @@ export function Attente({ texte = "Chargement…" }: { texte?: string }) {
   );
 }
 
-export function Pastille({ children, ton = "neutre" }: { children: ReactNode; ton?: "neutre" | "accent" | "danger" }) {
+export function Pastille({ children, ton = "neutre" }: { children: ReactNode; ton?: "neutre" | "accent" | "attention" | "danger" }) {
   return (
     <span
       className={clsx(
         "inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-px text-[11.5px] font-medium",
         ton === "accent" && "bg-primaire-doux text-primaire-texte",
+        ton === "attention" && "bg-attention-doux text-attention",
         ton === "danger" && "bg-danger-doux text-danger",
         ton === "neutre" && "bg-entete text-texte-2",
       )}

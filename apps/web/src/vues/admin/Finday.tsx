@@ -1,6 +1,45 @@
-import { ALERTE_ECRITURES_JOUR_FINDAY, schemaNouvelleAnnonceFinday, type AnnonceFindayAdmin, type ConfigFinday, type GroupePlantageFinday, type NouvelleAnnonceFinday, type TableauFinday, type VersionsFinday } from "@unichat/shared";
+import {
+  PERIODES_FINDAY,
+  schemaNouvelleAnnonceFinday,
+  type AnnonceFindayAdmin,
+  type AppareilFindayAdmin,
+  type ConfigFinday,
+  type EvenementFinday,
+  type GroupePlantageFinday,
+  type NiveauQuota,
+  type NouvelleAnnonceFinday,
+  type PeriodeFinday,
+  type TableauFinday,
+  type VersionsFinday,
+} from "@unichat/shared";
 import clsx from "clsx";
-import { Bell, Bug, ChevronDown, ChevronUp, Database, Link2, LoaderCircle, Megaphone, MonitorSmartphone, Send, Smartphone, Trash2, TriangleAlert, UsersRound } from "lucide-react";
+import {
+  Activity,
+  Bell,
+  BellOff,
+  Bug,
+  ChevronDown,
+  ChevronUp,
+  CircleAlert,
+  CircleCheck,
+  Clock,
+  Database,
+  Download,
+  History,
+  Info,
+  Link2,
+  LoaderCircle,
+  Megaphone,
+  MonitorSmartphone,
+  RefreshCw,
+  Search,
+  Send,
+  SlidersHorizontal,
+  Smartphone,
+  Trash2,
+  TriangleAlert,
+  UsersRound,
+} from "lucide-react";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { Case } from "../../composants/Case";
 import { Interrupteur } from "../../composants/Interrupteur";
@@ -11,17 +50,34 @@ import { Attente, DialogueAction, Pastille, dateHeure, messageErreur, nombre, us
 import { Apparition } from "../../composants/Apparition";
 
 /**
- * Espace Finday de l'administration (docs/FINDAY.md §6) : chiffres du service,
- * annonces de l'agent Finday, version minimale et interrupteurs à distance.
- * Le serveur ne voit aucun contenu de SMS ni d'appel : ces chiffres sont des
- * décomptes de blocs chiffrés, jamais leur contenu.
+ * Espace Finday de l'administration (docs/FINDAY.md §6). De haut en bas : état
+ * du service, indicateurs de la période, quotas de l'offre gratuite, versions,
+ * appareils, activité récente, puis annonces, plantages et réglages. Le serveur
+ * ne voit aucun contenu de SMS ni d'appel : tout ce qui s'affiche ici est un
+ * décompte, une date ou un état, jamais un contenu, et rien n'est estimé sans
+ * source (une valeur indisponible s'affiche comme telle).
  */
 export function Finday({ onOuvrirCompte }: { onOuvrirCompte: (id: string) => void }) {
+  const [periode, setPeriode] = useState<PeriodeFinday>("30j");
+  const tableau = useChargement(() => api.admin.finday.tableau(periode), `finday-tableau-${periode}`);
+  const versions = useChargement(() => api.admin.finday.versions(), "finday-versions");
+  const t = tableau.donnees;
   return (
     <div className="space-y-12 pb-12">
-      <SectionTableau />
-      <SectionUtilisateurs onOuvrirCompte={onOuvrirCompte} />
-      <SectionAppareils onOuvrirCompte={onOuvrirCompte} />
+      <EnTete t={t} periode={periode} onPeriode={setPeriode} chargement={!!t && t.periode !== periode} />
+      {tableau.erreur ? (
+        <p className="text-sm text-danger">{tableau.erreur}</p>
+      ) : !t ? (
+        <Attente />
+      ) : (
+        <>
+          <Indicateurs t={t} />
+          <Quotas t={t} onSeuils={tableau.recharger} />
+          <Versions t={t} versions={versions.donnees} />
+        </>
+      )}
+      <SectionAppareils onOuvrirCompte={onOuvrirCompte} versions={versions.donnees} />
+      <SectionActivite periode={periode} onOuvrirCompte={onOuvrirCompte} />
       <SectionAnnonces />
       <SectionPlantages />
       <SectionReglages />
@@ -29,251 +85,290 @@ export function Finday({ onOuvrirCompte }: { onOuvrirCompte: (id: string) => voi
   );
 }
 
-function Titre({ icone: Icone, children, detail }: { icone: typeof Smartphone; children: ReactNode; detail?: string }) {
+function Titre({ icone: Icone, children, detail, action }: { icone: typeof Smartphone; children: ReactNode; detail?: string; action?: ReactNode }) {
   return (
-    <div className="mb-4">
-      <h2 className="flex items-center gap-2.5 text-[17px] text-texte">
-        <Icone size={19} className="text-primaire" aria-hidden="true" /> {children}
-      </h2>
-      {detail && <p className="mt-1 max-w-2xl text-[13.5px] leading-relaxed text-texte-2">{detail}</p>}
+    <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+      <div className="min-w-0">
+        <h2 className="flex items-center gap-2.5 text-[17px] text-texte">
+          <Icone size={19} className="text-primaire" aria-hidden="true" /> {children}
+        </h2>
+        {detail && <p className="mt-1 max-w-2xl text-[13.5px] leading-relaxed text-texte-2">{detail}</p>}
+      </div>
+      {action}
     </div>
   );
 }
 
-// --- Tableau -----------------------------------------------------------------------
+const LIBELLES_PERIODE: Record<PeriodeFinday, string> = { "24h": "24 h", "7j": "7 jours", "30j": "30 jours" };
 
-function SectionTableau() {
-  const { donnees, erreur } = useChargement(() => api.admin.finday.tableau(), "finday-tableau");
-  return (
-    <section className="animate-rise">
-      <Titre icone={Smartphone} detail="Appareils Finday qui se sont signalés dans les 30 derniers jours, et état de la synchronisation chiffrée.">
-        Tableau de bord
-      </Titre>
-      {erreur ? <p className="text-sm text-danger">{erreur}</p> : donnees ? <Chiffres t={donnees} /> : <Attente />}
-    </section>
-  );
+/** Fichier CSV au séparateur point-virgule (ouverture directe dans un tableur réglé en français), UTF-8 avec BOM. */
+function telechargerCsv(nom: string, lignes: (string | number)[][]) {
+  const champ = (v: string | number) => {
+    const s = String(v);
+    return /[";\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const texte = "﻿" + lignes.map((l) => l.map(champ).join(";")).join("\r\n");
+  const url = URL.createObjectURL(new Blob([texte], { type: "text/csv;charset=utf-8" }));
+  const lien = document.createElement("a");
+  lien.href = url;
+  lien.download = nom;
+  lien.click();
+  URL.revokeObjectURL(url);
 }
 
-function SectionUtilisateurs({ onOuvrirCompte }: { onOuvrirCompte: (id: string) => void }) {
-  const { donnees, erreur } = useChargement(() => api.admin.finday.utilisateurs(), "finday-utilisateurs");
-  const liste = donnees?.utilisateurs;
-  return (
-    <section className="animate-rise stagger-1">
-      <Titre icone={UsersRound} detail="Comptes dont un téléphone utilise Finday. « Version inconnue » : installée avant le rapport de version, elle se signale dès sa mise à jour.">
-        Utilisateurs
-      </Titre>
-      {erreur ? (
-        <p className="text-sm text-danger">{erreur}</p>
-      ) : !liste ? (
-        <Attente />
-      ) : liste.length === 0 ? (
-        <p className="py-3 text-[14px] text-texte-2">Aucun téléphone Finday ne s'est encore signalé.</p>
-      ) : (
-        <ul className="border-t border-bordure">
-          {liste.map((u, i) => (
-            <li key={u.id} className={clsx("animate-fade border-b border-bordure", i < 6 && `stagger-${i + 1}`)}>
-              <button type="button" onClick={() => onOuvrirCompte(u.id)} className="flex w-full items-center gap-4 px-1 py-3 text-left transition-colors hover:bg-survol">
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-[14.5px] text-texte">
-                    {u.nom}
-                    {u.pseudo && <span className="text-texte-2"> @{u.pseudo}</span>}
-                  </p>
-                  <p className="mt-0.5 text-[12.5px] text-texte-3">
-                    {[u.telephone, `vu ${dateHeure(u.vuLe)}`, u.appareils > 1 && `${u.appareils} appareils`].filter(Boolean).join(" · ")}
-                  </p>
-                </div>
-                <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
-                  {u.syncWeb && <Pastille ton="accent">Web</Pastille>}
-                  <Pastille>{u.versionNom ?? (u.versionCode !== null ? String(u.versionCode) : "Version inconnue")}</Pastille>
-                </div>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
-  );
-}
+const iso = (le: number) => new Date(le).toISOString();
 
-// --- Appareils ---------------------------------------------------------------------
+// --- En-tête et état du service -----------------------------------------------------
 
-function SectionAppareils({ onOuvrirCompte }: { onOuvrirCompte: (id: string) => void }) {
-  const { donnees, erreur } = useChargement(() => api.admin.finday.appareils(), "finday-appareils");
-  const [marque, setMarque] = useState<string | null>(null);
-  const liste = donnees?.appareils;
-  // Décompte par marque, la plus répandue d'abord : il sert aussi de filtre.
-  const marques = liste
-    ? [...liste.reduce((m, a) => m.set(a.marque, (m.get(a.marque) ?? 0) + 1), new Map<string, number>())].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    : [];
-  const visibles = liste?.filter((a) => marque === null || a.marque === marque);
-  return (
-    <section className="animate-rise stagger-2">
-      <Titre
-        icone={MonitorSmartphone}
-        detail="Téléphones où Finday est connectée à un compte, avec le nom déclaré par le téléphone. Un téléphone qui utilise Finday sans compte Internet ne contacte jamais le serveur et n'apparaît pas ici."
-      >
-        Appareils{liste ? ` (${nombre(liste.length)})` : ""}
-      </Titre>
-      {erreur ? (
-        <p className="text-sm text-danger">{erreur}</p>
-      ) : !liste || !visibles ? (
-        <Attente />
-      ) : liste.length === 0 ? (
-        <p className="py-3 text-[14px] text-texte-2">Aucun téléphone Finday connecté à un compte.</p>
-      ) : (
-        <>
-          <div className="mb-3 flex flex-wrap gap-x-4 gap-y-1.5 text-[13px]" role="group" aria-label="Filtrer par marque">
-            <BoutonMarque actif={marque === null} onClick={() => setMarque(null)}>
-              Toutes
-            </BoutonMarque>
-            {marques.map(([m, n]) => (
-              <BoutonMarque key={m} actif={marque === m} onClick={() => setMarque(marque === m ? null : m)}>
-                {m} <span className="text-texte-3">{n}</span>
-              </BoutonMarque>
-            ))}
-          </div>
-          <ul className="border-t border-bordure">
-            {visibles.map((a, i) => (
-              <li key={a.id} className={clsx("animate-fade border-b border-bordure", i < 6 && `stagger-${i + 1}`)}>
-                <button type="button" onClick={() => onOuvrirCompte(a.utilisateurId)} className="flex w-full items-center gap-4 px-1 py-3 text-left transition-colors hover:bg-survol">
-                  <Smartphone size={18} className="shrink-0 text-texte-3" aria-hidden="true" />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[14.5px] text-texte">
-                      {a.marque}
-                      {a.modele && <span className="text-texte-2"> {a.modele}</span>}
-                    </p>
-                    <p className="mt-0.5 truncate text-[12.5px] text-texte-3">
-                      {[
-                        a.pseudo ? `${a.nom} @${a.pseudo}` : a.nom,
-                        a.numeros.length > 0 ? a.numeros.join(", ") : "sans numéro",
-                        `vu ${dateHeure(a.vuLe)}`,
-                      ].join(" · ")}
-                    </p>
-                  </div>
-                  <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
-                    {a.syncWeb && <Pastille ton="accent">Web</Pastille>}
-                    {!a.notifications && <Pastille ton="danger">Sans réveil</Pastille>}
-                    <Pastille>{a.versionNom ?? (a.versionCode !== null ? String(a.versionCode) : "Version inconnue")}</Pastille>
-                  </div>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-    </section>
-  );
-}
-
-function BoutonMarque({ actif, onClick, children }: { actif: boolean; onClick: () => void; children: ReactNode }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={actif}
-      className={clsx("border-b py-0.5 transition-colors", actif ? "border-primaire text-texte" : "border-transparent text-texte-2 hover:text-texte")}
-    >
-      {children}
-    </button>
-  );
-}
-
-function Chiffres({ t }: { t: TableauFinday }) {
-  const c = t.commandes7j;
-  const totalCommandes = c.attente + c.faite + c.echec + c.expiree;
-  const tuiles: { libelle: string; valeur: string; detail?: string }[] = [
-    { libelle: "Appareils actifs, 30 jours", valeur: nombre(t.appareilsActifs) },
-    { libelle: "Comptes", valeur: nombre(t.comptes), detail: "avec au moins un appareil actif" },
-    { libelle: "Comptes synchronisés", valeur: nombre(t.comptesSyncWeb), detail: "synchronisation web activée" },
-    { libelle: "Blocs stockés", valeur: nombre(t.blocs), detail: tailleFichier(t.octets) },
-    {
-      libelle: "Commandes, 7 jours",
-      valeur: nombre(totalCommandes),
-      detail: `${nombre(c.faite)} faites, ${nombre(c.echec)} en échec, ${nombre(c.attente)} en attente, ${nombre(c.expiree)} expirées`,
-    },
-  ];
-  const plusGrand = Math.max(1, ...t.versions.map((v) => v.nombre));
+/** État général : le niveau le plus grave parmi les quotas et les appareils privés de réveil. */
+function etatService(t: TableauFinday): { niveau: NiveauQuota; raisons: string[] } {
+  const raisons: string[] = [];
   const q = t.quotas;
-
-  return (
-    <div className="space-y-8">
-      <Quotas q={q} octets={t.octets} />
-      <div className="grid grid-cols-2 border-t border-l border-bordure md:grid-cols-5">
-        {tuiles.map((tuile) => (
-          <div key={tuile.libelle} className="border-r border-b border-bordure px-4 py-4">
-            <p className="text-[12.5px] text-texte-2">{tuile.libelle}</p>
-            <p className="mt-1.5 text-[24px] leading-tight font-semibold text-texte tabular-nums">{tuile.valeur}</p>
-            {tuile.detail && <p className="mt-0.5 text-[12px] leading-snug text-texte-3">{tuile.detail}</p>}
-          </div>
-        ))}
-      </div>
-
-      <div className="max-w-xl">
-        <p className="text-[14px] text-texte">Versions installées</p>
-        {t.versions.length === 0 ? (
-          <p className="mt-2 text-sm text-texte-2">Aucun appareil ne s'est signalé.</p>
-        ) : (
-          <ul className="mt-2 border-t border-bordure">
-            {t.versions.map((v) => (
-              <li key={v.code} className="flex items-center gap-4 border-b border-bordure py-2.5">
-                <span className="w-28 shrink-0 text-[14px] text-texte tabular-nums">
-                  {v.nom} <span className="text-texte-3">({v.code})</span>
-                </span>
-                <span className="h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-primaire-doux" aria-hidden="true">
-                  <span className="block h-full rounded-full bg-primaire" style={{ width: `${Math.max((v.nombre / plusGrand) * 100, 2)}%` }} />
-                </span>
-                <span className="w-12 shrink-0 text-right text-[13.5px] text-texte-2 tabular-nums">{nombre(v.nombre)}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-    </div>
-  );
+  if (q.niveauStockage === "critique") raisons.push("stockage au-delà du seuil d'alerte");
+  if (q.niveauEcritures === "critique") raisons.push("écritures du jour au-delà du seuil d'alerte");
+  if (raisons.length > 0) return { niveau: "critique", raisons };
+  if (q.niveauStockage === "avertissement") raisons.push("stockage proche du seuil");
+  if (q.niveauEcritures === "avertissement") raisons.push("écritures du jour proches du seuil");
+  if (t.appareilsSansReveil > 0) {
+    raisons.push(`${nombre(t.appareilsSansReveil)} ${t.appareilsSansReveil > 1 ? "appareils sans réveil" : "appareil sans réveil"}`);
+  }
+  return { niveau: raisons.length > 0 ? "avertissement" : "normal", raisons };
 }
 
-/**
- * Surveille la part de l'offre gratuite D1 que prend Finday (5 Go et 100 000
- * écritures par jour pour tout le service). Les écritures sont une estimation :
- * le nombre de blocs mis à jour dans les dernières 24 h.
- */
-function Quotas({ q, octets }: { q: TableauFinday["quotas"]; octets: number }) {
-  const pourcent = Math.round(q.partStockage * 100);
-  const alerte = q.alerteStockage || q.alerteEcritures;
+function EnTete({ t, periode, onPeriode, chargement }: { t: TableauFinday | null; periode: PeriodeFinday; onPeriode: (p: PeriodeFinday) => void; chargement: boolean }) {
+  const etat = t ? etatService(t) : null;
   return (
-    <div className="animate-rise max-w-3xl">
-      <p className="flex items-center gap-2 text-[14px] text-texte">
-        <Database size={16} className="text-texte-2" aria-hidden="true" /> Quotas de l'offre gratuite
-        {alerte && (
-          <Pastille ton="danger">
-            <TriangleAlert size={12} className="mr-1 inline" aria-hidden="true" />
-            Seuil dépassé
-          </Pastille>
-        )}
-      </p>
-      <div className="mt-3 grid gap-6 md:grid-cols-2">
-        <div role={q.alerteStockage ? "alert" : undefined}>
-          <p className="flex items-baseline justify-between text-[13px] text-texte-2">
-            <span>Stockage</span>
-            <span className={clsx("tabular-nums", q.alerteStockage && "text-danger")}>
-              {tailleFichier(octets)} sur {tailleFichier(q.budgetOctets)} ({pourcent} %)
+    <header className="animate-rise flex flex-wrap items-start justify-between gap-x-8 gap-y-4 border-b border-bordure pb-6">
+      <div className="min-w-0 max-w-2xl">
+        <h2 className="flex items-center gap-2.5 text-[20px] font-semibold text-texte">
+          <Smartphone size={21} className="text-primaire" aria-hidden="true" /> Finday
+        </h2>
+        <p className="mt-1 text-[13.5px] leading-relaxed text-texte-2">
+          Téléphones Finday reliés à un compte, synchronisation chiffrée vers le web et consommation de l'offre gratuite.
+        </p>
+        {etat && (
+          <p
+            className={clsx(
+              "mt-3 flex items-start gap-2 text-[13.5px]",
+              etat.niveau === "critique" ? "text-danger" : etat.niveau === "avertissement" ? "text-attention" : "text-texte-2",
+            )}
+            role={etat.niveau === "critique" ? "alert" : "status"}
+          >
+            {etat.niveau === "normal" ? (
+              <CircleCheck size={16} className="mt-0.5 shrink-0 text-primaire" aria-hidden="true" />
+            ) : (
+              <CircleAlert size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
+            )}
+            <span>
+              {etat.niveau === "normal" ? "Fonctionnement normal" : etat.niveau === "critique" ? "Intervention requise" : "À surveiller"}
+              {etat.raisons.length > 0 && <span className="text-texte-2"> : {etat.raisons.join(", ")}</span>}
             </span>
           </p>
-          <span className="mt-1.5 block h-2 overflow-hidden rounded-full bg-primaire-doux" aria-hidden="true">
-            <span className={clsx("block h-full rounded-full", q.alerteStockage ? "bg-danger" : "bg-primaire")} style={{ width: `${Math.min(Math.max(pourcent, octets > 0 ? 1 : 0), 100)}%` }} />
-          </span>
-          <p className="mt-1 text-[12px] text-texte-3">Budget réservé à Finday sur les 5 Go de D1. Alerte au-delà de 80 %.</p>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-3">
+        {chargement && <LoaderCircle size={16} className="animate-spin text-texte-3" aria-label="Chargement de la période" />}
+        <div className="inline-flex border border-bordure" role="group" aria-label="Période observée">
+          {PERIODES_FINDAY.map((p) => (
+            <button
+              key={p}
+              type="button"
+              onClick={() => onPeriode(p)}
+              aria-pressed={periode === p}
+              className={clsx(
+                "min-h-9 border-r border-bordure px-3 text-[13px] transition-colors last:border-r-0",
+                periode === p ? "bg-primaire-doux text-primaire-texte" : "text-texte-2 hover:bg-survol hover:text-texte",
+              )}
+            >
+              {LIBELLES_PERIODE[p]}
+            </button>
+          ))}
         </div>
-        <div role={q.alerteEcritures ? "alert" : undefined}>
-          <p className="flex items-baseline justify-between text-[13px] text-texte-2">
-            <span>Écritures estimées, 24 h</span>
-            <span className={clsx("tabular-nums", q.alerteEcritures && "text-danger")}>{nombre(q.ecritures24h)} sur 100 000 par jour</span>
+        {t && (
+          <button
+            type="button"
+            onClick={() => exporterStatistiques(t)}
+            className="inline-flex min-h-9 items-center gap-1.5 border border-bordure px-3 text-[13px] text-texte-2 transition-colors hover:bg-survol hover:text-texte"
+          >
+            <Download size={15} aria-hidden="true" /> Exporter
+          </button>
+        )}
+      </div>
+    </header>
+  );
+}
+
+function exporterStatistiques(t: TableauFinday) {
+  const p = LIBELLES_PERIODE[t.periode];
+  const c = t.commandes;
+  telechargerCsv(`finday-statistiques-${t.periode}.csv`, [
+    ["Indicateur", "Valeur", "Période"],
+    ["Appareils actifs", t.appareilsActifs, p],
+    ["Appareils sans réveil", t.appareilsSansReveil, p],
+    ["Comptes", t.comptes, p],
+    ["Comptes synchronisés", t.comptesSyncWeb, p],
+    ["Blocs stockés", t.blocs, "total"],
+    ["Octets stockés", t.octets, "total"],
+    ["Écritures estimées", t.quotas.ecritures24h, "24 h"],
+    ["Commandes faites", c.faite, p],
+    ["Commandes en échec", c.echec, p],
+    ["Commandes en attente", c.attente, p],
+    ["Commandes expirées", c.expiree, p],
+    [],
+    ["Version", "Code", "Appareils"],
+    ...t.versions.map((v) => [v.nom, v.code, v.nombre]),
+  ]);
+}
+
+// --- Indicateurs --------------------------------------------------------------------
+
+function Indicateurs({ t }: { t: TableauFinday }) {
+  const c = t.commandes;
+  const totalCommandes = c.attente + c.faite + c.echec + c.expiree;
+  const terminees = c.faite + c.echec + c.expiree;
+  const periode = LIBELLES_PERIODE[t.periode];
+  const tuiles: { icone: typeof Smartphone; libelle: string; valeur: string; detail: string; alerte?: boolean }[] = [
+    {
+      icone: Smartphone,
+      libelle: "Appareils actifs",
+      valeur: nombre(t.appareilsActifs),
+      detail: t.appareilsSansReveil > 0 ? `dont ${nombre(t.appareilsSansReveil)} sans réveil` : `vus sur ${periode}`,
+      alerte: t.appareilsSansReveil > 0,
+    },
+    { icone: UsersRound, libelle: "Comptes", valeur: nombre(t.comptes), detail: "avec au moins un appareil actif" },
+    {
+      icone: RefreshCw,
+      libelle: "Comptes synchronisés",
+      valeur: nombre(t.comptesSyncWeb),
+      // Taux de synchronisation : part des comptes actifs qui ont activé la copie vers le web.
+      detail: t.comptes > 0 ? `${Math.round((t.comptesSyncWeb / t.comptes) * 100)} % des comptes actifs` : "aucun compte actif",
+    },
+    { icone: Database, libelle: "Stockage utilisé", valeur: tailleFichier(t.octets), detail: `${nombre(t.blocs)} blocs chiffrés` },
+    {
+      icone: Send,
+      libelle: "Commandes du web",
+      valeur: nombre(totalCommandes),
+      detail: terminees > 0 ? `${Math.round((c.faite / terminees) * 100)} % réussies, ${nombre(c.attente)} en attente` : `aucune terminée sur ${periode}`,
+      alerte: c.echec + c.expiree > 0 && c.faite < c.echec + c.expiree,
+    },
+  ];
+  return (
+    <section aria-label="Indicateurs clés" className="grid grid-cols-1 border-t border-l border-bordure sm:grid-cols-2 xl:grid-cols-5">
+      {tuiles.map((tuile, i) => (
+        <div key={tuile.libelle} className={clsx("animate-rise border-r border-b border-bordure px-5 py-5", i < 6 && `stagger-${i + 1}`)}>
+          <p className="flex items-center gap-2 text-[13px] text-texte-2">
+            <tuile.icone size={15} className="text-texte-3" aria-hidden="true" /> {tuile.libelle}
           </p>
-          <p className="mt-1.5 text-[12px] text-texte-3">Blocs mis à jour dans la dernière journée, pour tout le service. Alerte au-delà de {nombre(ALERTE_ECRITURES_JOUR_FINDAY)}.</p>
+          <p className="mt-2.5 text-[28px] leading-none font-semibold text-texte tabular-nums">{tuile.valeur}</p>
+          <p className={clsx("mt-2 text-[12.5px] leading-snug", tuile.alerte ? "text-attention" : "text-texte-3")}>{tuile.detail}</p>
         </div>
+      ))}
+    </section>
+  );
+}
+
+// --- Quotas -------------------------------------------------------------------------
+
+const LIBELLES_NIVEAU: Record<NiveauQuota, string> = { normal: "Normal", avertissement: "Avertissement", critique: "Critique" };
+const TONS_NIVEAU: Record<NiveauQuota, "neutre" | "attention" | "danger"> = { normal: "neutre", avertissement: "attention", critique: "danger" };
+
+function BlocQuota({
+  titre,
+  niveau,
+  consommation,
+  pourcent,
+  seuil,
+  note,
+}: {
+  titre: string;
+  niveau: NiveauQuota;
+  consommation: string;
+  pourcent: number;
+  seuil: string;
+  note: string;
+}) {
+  return (
+    <div className="border border-bordure px-5 py-4" role={niveau === "critique" ? "alert" : undefined}>
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-[14px] text-texte">{titre}</p>
+        <Pastille ton={TONS_NIVEAU[niveau]}>{LIBELLES_NIVEAU[niveau]}</Pastille>
+      </div>
+      <p className="mt-3 flex items-baseline justify-between gap-3">
+        <span className="text-[14px] text-texte tabular-nums">{consommation}</span>
+        <span className={clsx("text-[20px] font-semibold tabular-nums", niveau === "critique" ? "text-danger" : niveau === "avertissement" ? "text-attention" : "text-texte")}>
+          {pourcent < 1 && pourcent > 0 ? "< 1" : Math.round(pourcent)} %
+        </span>
+      </p>
+      <span
+        className="mt-2 block h-2 overflow-hidden rounded-full bg-entete"
+        role="progressbar"
+        aria-label={titre}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.min(Math.round(pourcent), 100)}
+      >
+        <span
+          className={clsx("block h-full rounded-full", niveau === "critique" ? "bg-danger" : niveau === "avertissement" ? "bg-attention" : "bg-primaire")}
+          style={{ width: `${Math.min(Math.max(pourcent, pourcent > 0 ? 1 : 0), 100)}%` }}
+        />
+      </span>
+      <p className="mt-2 text-[12px] leading-snug text-texte-3">
+        {seuil} {note}
+      </p>
+    </div>
+  );
+}
+
+function Quotas({ t, onSeuils }: { t: TableauFinday; onSeuils: () => void }) {
+  const q = t.quotas;
+  const [reglage, setReglage] = useState(false);
+  return (
+    <section className="animate-rise stagger-1">
+      <Titre
+        icone={Database}
+        detail="Part de l'offre gratuite de Cloudflare D1 que prend Finday. Avertissement à 75 % du seuil, état critique au seuil."
+        action={
+          <button
+            type="button"
+            onClick={() => setReglage((r) => !r)}
+            aria-expanded={reglage}
+            className="inline-flex min-h-9 items-center gap-1.5 text-[13px] text-texte-2 transition-colors hover:text-texte"
+          >
+            <SlidersHorizontal size={15} aria-hidden="true" /> Seuils d'alerte
+          </button>
+        }
+      >
+        Consommation des ressources
+      </Titre>
+      {reglage && (
+        <FormulaireSeuils
+          q={q}
+          onEnregistre={() => {
+            setReglage(false);
+            onSeuils();
+          }}
+        />
+      )}
+      <div className="grid gap-4 md:grid-cols-2">
+        <BlocQuota
+          titre="Stockage"
+          niveau={q.niveauStockage}
+          consommation={`${tailleFichier(t.octets)} sur ${tailleFichier(q.budgetOctets)}`}
+          pourcent={q.partStockage * 100}
+          seuil={`Seuil d'alerte : ${q.seuilStockage} % du budget.`}
+          note="Budget réservé à Finday sur les 5 Go de D1."
+        />
+        <BlocQuota
+          titre="Écritures du jour"
+          niveau={q.niveauEcritures}
+          consommation={`${nombre(q.ecritures24h)} sur ${nombre(q.limiteEcritures)}`}
+          pourcent={(q.ecritures24h / q.limiteEcritures) * 100}
+          seuil={`Seuil d'alerte : ${nombre(q.seuilEcritures)} par jour.`}
+          note="Estimation : blocs mis à jour dans les dernières 24 h, quelle que soit la période choisie."
+        />
       </div>
       {q.grosComptes.length > 0 && (
-        <div className="mt-5">
+        <div className="mt-6 max-w-3xl">
           <p className="text-[13px] text-texte-2">Comptes qui occupent le plus de place</p>
           <ul className="mt-1.5 border-t border-bordure">
             {q.grosComptes.map((g) => (
@@ -286,7 +381,418 @@ function Quotas({ q, octets }: { q: TableauFinday["quotas"]; octets: number }) {
           </ul>
         </div>
       )}
-    </div>
+    </section>
+  );
+}
+
+function FormulaireSeuils({ q, onEnregistre }: { q: TableauFinday["quotas"]; onEnregistre: () => void }) {
+  const [stockage, setStockage] = useState(String(q.seuilStockage));
+  const [ecritures, setEcritures] = useState(String(q.seuilEcritures));
+  const [envoi, setEnvoi] = useState(false);
+  const [erreur, setErreur] = useState<string | null>(null);
+  async function enregistrer(e: FormEvent) {
+    e.preventDefault();
+    const s = Number(stockage);
+    const w = Number(ecritures);
+    if (!Number.isInteger(s) || s < 10 || s > 100) return setErreur("Seuil de stockage : un nombre entier entre 10 et 100.");
+    if (!Number.isInteger(w) || w < 1000 || w > q.limiteEcritures) return setErreur(`Seuil d'écritures : un nombre entier entre 1 000 et ${nombre(q.limiteEcritures)}.`);
+    setEnvoi(true);
+    setErreur(null);
+    try {
+      await api.admin.finday.reglages({ seuilStockage: s, seuilEcritures: w });
+      onEnregistre();
+    } catch (err) {
+      setErreur(messageErreur(err, "Enregistrement impossible."));
+    } finally {
+      setEnvoi(false);
+    }
+  }
+  const champ = "mt-1 block min-h-9 w-36 border border-bordure bg-panneau px-2.5 text-[14px] text-texte tabular-nums outline-none focus:border-primaire";
+  return (
+    <form onSubmit={enregistrer} className="animate-pop mb-5 flex flex-wrap items-end gap-x-6 gap-y-3 border border-bordure px-5 py-4">
+      <label className="text-[13px] text-texte-2">
+        Stockage, % du budget
+        <input type="number" inputMode="numeric" min={10} max={100} value={stockage} onChange={(e) => setStockage(e.target.value)} className={champ} />
+      </label>
+      <label className="text-[13px] text-texte-2">
+        Écritures par jour
+        <input type="number" inputMode="numeric" min={1000} max={q.limiteEcritures} step={1000} value={ecritures} onChange={(e) => setEcritures(e.target.value)} className={champ} />
+      </label>
+      <button
+        type="submit"
+        disabled={envoi}
+        className="inline-flex min-h-9 items-center gap-2 bg-primaire px-4 text-[13.5px] text-sur-primaire transition-colors hover:bg-primaire-fort disabled:opacity-60"
+      >
+        {envoi && <LoaderCircle size={15} className="animate-spin" aria-hidden="true" />} Enregistrer
+      </button>
+      {erreur && (
+        <p className="w-full text-[13px] text-danger" role="alert">
+          {erreur}
+        </p>
+      )}
+    </form>
+  );
+}
+
+// --- Versions -----------------------------------------------------------------------
+
+function Versions({ t, versions }: { t: TableauFinday; versions: VersionsFinday | null }) {
+  const [tri, setTri] = useState<"nombre" | "version">("version");
+  const total = t.versions.reduce((s, v) => s + v.nombre, 0);
+  const plusGrand = Math.max(1, ...t.versions.map((v) => v.nombre));
+  const recommandee = versions?.derniere?.versionCode ?? null;
+  const minimale = versions?.versionMin ?? 0;
+  const liste = [...t.versions].sort((a, b) => (tri === "nombre" ? b.nombre - a.nombre || b.code - a.code : b.code - a.code));
+  const historique = versions?.historique ?? [];
+  return (
+    <section className="animate-rise stagger-2">
+      <Titre
+        icone={History}
+        detail={`Appareils ayant envoyé leur rapport de version sur ${LIBELLES_PERIODE[t.periode]}. La version recommandée est la dernière publiée sur GitHub ; sans réponse de GitHub, aucune n'est désignée.`}
+        action={
+          t.versions.length > 1 ? (
+            <div className="inline-flex border border-bordure text-[12.5px]" role="group" aria-label="Trier les versions">
+              {(["version", "nombre"] as const).map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => setTri(v)}
+                  aria-pressed={tri === v}
+                  className={clsx("min-h-8 border-r border-bordure px-2.5 last:border-r-0", tri === v ? "bg-primaire-doux text-primaire-texte" : "text-texte-2 hover:bg-survol")}
+                >
+                  {v === "version" ? "Par version" : "Par nombre"}
+                </button>
+              ))}
+            </div>
+          ) : undefined
+        }
+      >
+        Versions installées
+      </Titre>
+      {t.versions.length === 0 ? (
+        <p className="text-[14px] text-texte-2">Aucun appareil n'a envoyé de rapport de version sur cette période.</p>
+      ) : (
+        <ul className="max-w-3xl border-t border-bordure">
+          {liste.map((v) => {
+            const part = total > 0 ? (v.nombre / total) * 100 : 0;
+            return (
+              <li key={`${v.code}-${v.nom}`} className="grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)_auto] items-center gap-4 border-b border-bordure py-2.5 sm:grid-cols-[12rem_minmax(0,1fr)_7rem]">
+                <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-[14px] text-texte tabular-nums">
+                  {v.nom}
+                  {v.code === recommandee && <Pastille ton="accent">Recommandée</Pastille>}
+                  {minimale > 0 && v.code < minimale && <Pastille ton="danger">Sous le minimum</Pastille>}
+                </span>
+                <span className="h-2 min-w-0 overflow-hidden rounded-full bg-entete" aria-hidden="true">
+                  <span className="block h-full rounded-full bg-primaire" style={{ width: `${Math.max((v.nombre / plusGrand) * 100, 2)}%` }} />
+                </span>
+                <span className="text-right text-[13.5px] text-texte-2 tabular-nums">
+                  {nombre(v.nombre)} <span className="text-texte-3">· {Math.round(part)} %</span>
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {historique.length > 0 && (
+        <div className="mt-6 max-w-3xl">
+          <p className="text-[13px] text-texte-2">Historique des publications</p>
+          <ul className="mt-1.5 border-t border-bordure">
+            {historique.map((p) => (
+              <li key={p.versionCode} className="flex flex-wrap items-center gap-x-4 gap-y-0.5 border-b border-bordure py-2 text-[13.5px]">
+                <span className="w-24 shrink-0 text-texte tabular-nums">{p.versionNom}</span>
+                <span className="min-w-0 flex-1 text-texte-2">
+                  {p.source === "ci" ? "publiée le " : "constatée le "}
+                  {dateHeure(p.le)}
+                </span>
+                <span className="shrink-0 text-texte-2 tabular-nums">
+                  {nombre(p.appareils)} {p.appareils > 1 ? "appareils" : "appareil"}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1.5 text-[12px] text-texte-3">Appareils actifs sur 30 jours qui ont aujourd'hui chaque version. « Constatée » : date où le serveur l'a lue sur GitHub.</p>
+        </div>
+      )}
+    </section>
+  );
+}
+
+// --- Appareils ----------------------------------------------------------------------
+
+const PAR_PAGE = 25;
+
+type FiltreStatut = "tous" | "sans-reveil" | "synchronises" | "a-mettre-a-jour";
+
+function SectionAppareils({ onOuvrirCompte, versions }: { onOuvrirCompte: (id: string) => void; versions: VersionsFinday | null }) {
+  const { donnees, erreur } = useChargement(() => api.admin.finday.appareils(), "finday-appareils");
+  const [recherche, setRecherche] = useState("");
+  const [marque, setMarque] = useState("");
+  const [version, setVersion] = useState("");
+  const [statut, setStatut] = useState<FiltreStatut>("tous");
+  const [page, setPage] = useState(0);
+  const liste = donnees?.appareils;
+  const minimale = versions?.versionMin ?? 0;
+  const aMettreAJour = (a: AppareilFindayAdmin) => minimale > 0 && a.versionCode !== null && a.versionCode < minimale;
+
+  const marques = liste ? [...new Set(liste.map((a) => a.marque))].sort((a, b) => a.localeCompare(b)) : [];
+  const versionsVues = liste ? [...new Set(liste.map((a) => a.versionNom ?? "Version inconnue"))].sort((a, b) => b.localeCompare(a, undefined, { numeric: true })) : [];
+  const terme = recherche.trim().toLowerCase();
+  const filtres =
+    liste?.filter(
+      (a) =>
+        (marque === "" || a.marque === marque) &&
+        (version === "" || (a.versionNom ?? "Version inconnue") === version) &&
+        (statut === "tous" ||
+          (statut === "sans-reveil" && !a.notifications) ||
+          (statut === "synchronises" && a.syncWeb) ||
+          (statut === "a-mettre-a-jour" && aMettreAJour(a))) &&
+        (terme === "" || [a.appareil, a.nom, a.pseudo ?? "", ...a.numeros].some((v) => v.toLowerCase().includes(terme))),
+    ) ?? [];
+  const pages = Math.max(1, Math.ceil(filtres.length / PAR_PAGE));
+  const pageCourante = Math.min(page, pages - 1);
+  const visibles = filtres.slice(pageCourante * PAR_PAGE, (pageCourante + 1) * PAR_PAGE);
+  const changer = <T,>(maj: (v: T) => void) => (v: T) => {
+    maj(v);
+    setPage(0);
+  };
+
+  function exporter() {
+    telechargerCsv("finday-appareils.csv", [
+      ["Marque", "Modèle", "Compte", "Identifiant", "Numéros", "Version", "Dernière activité", "Connecté le", "Synchronisation web", "Réveil"],
+      ...filtres.map((a) => [
+        a.marque,
+        a.modele,
+        a.nom,
+        a.pseudo ? `@${a.pseudo}` : "",
+        a.numeros.join(" "),
+        a.versionNom ?? "",
+        iso(a.vuLe),
+        iso(a.connecteLe),
+        a.syncWeb ? "oui" : "non",
+        a.notifications ? "oui" : "non",
+      ]),
+    ]);
+  }
+
+  const selecteur = "min-h-9 border border-bordure bg-panneau px-2 text-[13px] text-texte outline-none focus:border-primaire";
+  return (
+    <section className="animate-rise stagger-3">
+      <Titre
+        icone={MonitorSmartphone}
+        detail="Téléphones où Finday est connectée à un compte, avec le nom qu'ils déclarent. Un téléphone qui utilise Finday sans compte Internet ne contacte jamais le serveur et n'apparaît pas ici."
+        action={
+          filtres.length > 0 ? (
+            <button type="button" onClick={exporter} className="inline-flex min-h-9 items-center gap-1.5 text-[13px] text-texte-2 transition-colors hover:text-texte">
+              <Download size={15} aria-hidden="true" /> Exporter la liste
+            </button>
+          ) : undefined
+        }
+      >
+        Utilisateurs et appareils{liste ? ` (${nombre(liste.length)})` : ""}
+      </Titre>
+      {erreur ? (
+        <p className="text-sm text-danger">{erreur}</p>
+      ) : !liste ? (
+        <Attente />
+      ) : liste.length === 0 ? (
+        <p className="py-3 text-[14px] text-texte-2">Aucun téléphone Finday connecté à un compte.</p>
+      ) : (
+        <>
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <label className="relative min-w-0 flex-1 basis-60">
+              <span className="sr-only">Rechercher un appareil</span>
+              <Search size={15} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-texte-3" aria-hidden="true" />
+              <input
+                type="search"
+                value={recherche}
+                onChange={(e) => changer(setRecherche)(e.target.value)}
+                placeholder="Nom, @identifiant, numéro ou modèle"
+                className="min-h-9 w-full border border-bordure bg-panneau pr-2 pl-8 text-[13.5px] text-texte outline-none placeholder:text-texte-3 focus:border-primaire"
+              />
+            </label>
+            <select aria-label="Marque" value={marque} onChange={(e) => changer(setMarque)(e.target.value)} className={selecteur}>
+              <option value="">Toutes les marques</option>
+              {marques.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+            <select aria-label="Version" value={version} onChange={(e) => changer(setVersion)(e.target.value)} className={selecteur}>
+              <option value="">Toutes les versions</option>
+              {versionsVues.map((v) => (
+                <option key={v} value={v}>
+                  {v}
+                </option>
+              ))}
+            </select>
+            <select aria-label="Statut" value={statut} onChange={(e) => changer(setStatut)(e.target.value as FiltreStatut)} className={selecteur}>
+              <option value="tous">Tous les statuts</option>
+              <option value="sans-reveil">Sans réveil</option>
+              <option value="synchronises">Synchronisés avec le web</option>
+              {minimale > 0 && <option value="a-mettre-a-jour">Sous la version minimale</option>}
+            </select>
+          </div>
+          {filtres.length === 0 ? (
+            <p className="border-t border-bordure py-4 text-[14px] text-texte-2">Aucun appareil ne correspond à ces filtres.</p>
+          ) : (
+            <div className="border-t border-bordure">
+              <div aria-hidden="true" className="hidden grid-cols-[minmax(0,1.2fr)_minmax(0,1.2fr)_minmax(0,1fr)_6rem_9rem_9rem] gap-4 border-b border-bordure px-1 py-2 text-[12px] text-texte-3 lg:grid">
+                <span>Appareil</span>
+                <span>Compte</span>
+                <span>Numéros</span>
+                <span>Version</span>
+                <span>Dernière activité</span>
+                <span>Statut</span>
+              </div>
+              {visibles.map((a, i) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  onClick={() => onOuvrirCompte(a.utilisateurId)}
+                  className={clsx(
+                    "animate-fade grid w-full grid-cols-1 gap-x-4 gap-y-1 border-b border-bordure px-1 py-3 text-left transition-colors hover:bg-survol lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1.2fr)_minmax(0,1fr)_6rem_9rem_9rem] lg:items-center",
+                    i < 6 && `stagger-${i + 1}`,
+                  )}
+                >
+                  <span className="flex min-w-0 items-center gap-2 text-[14.5px] text-texte">
+                    <Smartphone size={16} className="shrink-0 text-texte-3" aria-hidden="true" />
+                    <span className="truncate">
+                      {a.marque}
+                      {a.modele && <span className="text-texte-2"> {a.modele}</span>}
+                    </span>
+                  </span>
+                  <span className="min-w-0 truncate text-[13.5px] text-texte lg:text-[14px]">
+                    {a.nom}
+                    {a.pseudo && <span className="text-texte-2"> @{a.pseudo}</span>}
+                  </span>
+                  <span className="min-w-0 truncate text-[13px] text-texte-2 tabular-nums">
+                    {a.numeros.length > 0 ? a.numeros.join(", ") : <span className="text-texte-3">sans numéro</span>}
+                  </span>
+                  <span className="text-[13px] text-texte-2 tabular-nums">
+                    {a.versionNom ?? "Inconnue"}
+                  </span>
+                  <span className="text-[13px] text-texte-2">
+                    <span className="lg:hidden">Vu </span>
+                    {dateHeure(a.vuLe)}
+                  </span>
+                  <span className="flex flex-wrap gap-1.5">
+                    {a.notifications ? <Pastille>Réveil actif</Pastille> : <Pastille ton="danger">Sans réveil</Pastille>}
+                    {a.syncWeb && <Pastille ton="accent">Web</Pastille>}
+                    {aMettreAJour(a) && <Pastille ton="attention">À mettre à jour</Pastille>}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+          {pages > 1 && (
+            <nav className="mt-3 flex items-center justify-between gap-3 text-[13px] text-texte-2" aria-label="Pages des appareils">
+              <span className="tabular-nums">
+                {pageCourante * PAR_PAGE + 1} à {Math.min((pageCourante + 1) * PAR_PAGE, filtres.length)} sur {nombre(filtres.length)}
+              </span>
+              <span className="flex gap-2">
+                <button type="button" disabled={pageCourante === 0} onClick={() => setPage(pageCourante - 1)} className="min-h-9 border border-bordure px-3 hover:bg-survol disabled:opacity-40">
+                  Précédents
+                </button>
+                <button type="button" disabled={pageCourante >= pages - 1} onClick={() => setPage(pageCourante + 1)} className="min-h-9 border border-bordure px-3 hover:bg-survol disabled:opacity-40">
+                  Suivants
+                </button>
+              </span>
+            </nav>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+// --- Activité récente ---------------------------------------------------------------
+
+const ICONES_STATUT: Record<EvenementFinday["statut"], { icone: typeof Info; classe: string; libelle: string }> = {
+  ok: { icone: CircleCheck, classe: "text-primaire", libelle: "Réussi" },
+  attente: { icone: Clock, classe: "text-attention", libelle: "En attente" },
+  erreur: { icone: TriangleAlert, classe: "text-danger", libelle: "Erreur" },
+  info: { icone: Info, classe: "text-texte-3", libelle: "Information" },
+};
+
+const ICONES_TYPE: Record<EvenementFinday["type"], typeof Info> = {
+  commande: Send,
+  synchronisation: RefreshCw,
+  plantage: Bug,
+  publication: History,
+  annonce: Megaphone,
+  reglages: SlidersHorizontal,
+  appareil: Smartphone,
+};
+
+function SectionActivite({ periode, onOuvrirCompte }: { periode: PeriodeFinday; onOuvrirCompte: (id: string) => void }) {
+  const { donnees, erreur } = useChargement(() => api.admin.finday.activite(periode), `finday-activite-${periode}`);
+  const [tout, setTout] = useState(false);
+  const evenements = donnees?.evenements;
+  const visibles = evenements && !tout ? evenements.slice(0, 15) : evenements;
+  const erreurs = evenements?.filter((e) => e.statut === "erreur").length ?? 0;
+  return (
+    <section className="animate-rise stagger-4">
+      <Titre
+        icone={Activity}
+        detail={`Synchronisations, commandes du web, appareils connectés, publications, plantages et réglages sur ${LIBELLES_PERIODE[periode]}. Aucun contenu : seulement des dates et des états.`}
+      >
+        Activité récente
+        {erreurs > 0 && (
+          <Pastille ton="danger">
+            {nombre(erreurs)} {erreurs > 1 ? "erreurs" : "erreur"}
+          </Pastille>
+        )}
+      </Titre>
+      {erreur ? (
+        <p className="text-sm text-danger">{erreur}</p>
+      ) : !visibles || !evenements ? (
+        <Attente />
+      ) : evenements.length === 0 ? (
+        <p className="py-3 text-[14px] text-texte-2">Aucune activité sur cette période.</p>
+      ) : (
+        <>
+          <ul className="max-w-4xl border-t border-bordure">
+            {visibles.map((e, i) => {
+              const statut = ICONES_STATUT[e.statut];
+              const IconeType = ICONES_TYPE[e.type];
+              const contenu = (
+                <>
+                  <IconeType size={16} className="mt-0.5 shrink-0 text-texte-3" aria-hidden="true" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[14px] text-texte">{e.titre}</span>
+                    {e.detail && <span className="mt-0.5 block truncate text-[12.5px] text-texte-3">{e.detail}</span>}
+                  </span>
+                  <span className={clsx("flex shrink-0 items-center gap-1.5 text-[12.5px]", statut.classe)}>
+                    <statut.icone size={14} aria-hidden="true" />
+                    <span className="sr-only">{statut.libelle}</span>
+                  </span>
+                  <span className="w-32 shrink-0 text-right text-[12.5px] text-texte-2 tabular-nums">{dateHeure(e.le)}</span>
+                </>
+              );
+              const ligne = "flex w-full items-start gap-3 px-1 py-2.5 text-left";
+              return (
+                <li key={`${e.type}-${e.le}-${i}`} className={clsx("animate-fade border-b border-bordure", i < 6 && `stagger-${i + 1}`)}>
+                  {e.compteId ? (
+                    <button type="button" onClick={() => onOuvrirCompte(e.compteId!)} className={clsx(ligne, "transition-colors hover:bg-survol")}>
+                      {contenu}
+                    </button>
+                  ) : (
+                    <div className={ligne}>{contenu}</div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          {evenements.length > 15 && (
+            <button type="button" onClick={() => setTout((v) => !v)} className="mt-2 inline-flex min-h-9 items-center gap-1 text-[13px] text-texte-2 hover:text-texte">
+              {tout ? <ChevronUp size={15} aria-hidden="true" /> : <ChevronDown size={15} aria-hidden="true" />}
+              {tout ? "Afficher moins" : `Afficher les ${nombre(evenements.length)} événements`}
+            </button>
+          )}
+        </>
+      )}
+    </section>
   );
 }
 

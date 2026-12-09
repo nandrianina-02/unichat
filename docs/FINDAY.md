@@ -290,13 +290,14 @@ l'administration, chaque modification tracée par `tracer`) :
 
 | Méthode et chemin | Rôle |
 |---|---|
-| `GET /tableau` | appareils actifs (30 j), comptes distincts, répartition des versions `[{ code, nom, nombre }]`, comptes avec synchronisation web, blocs et taille stockés, commandes des 7 derniers jours par état |
+| `GET /tableau?periode=24h\|7j\|30j` | sur la période (30 j par défaut ou si la valeur est inconnue) : appareils actifs, dont sans jeton de réveil, comptes distincts, comptes avec synchronisation web, répartition des versions `[{ code, nom, nombre }]`, commandes par état ; au total : blocs et taille stockés ; quotas avec seuils réglés et niveaux `normal` / `avertissement` (75 % du seuil) / `critique` (seuil atteint). Les écritures restent mesurées sur 24 h, le quota de D1 étant journalier |
+| `GET /activite?periode=` | `{ evenements: EvenementFinday[] }`, 60 au plus, du plus récent : commandes (état), synchronisations (blocs mis à jour par compte), appareils connectés, plantages, publications, annonces, réglages. Jamais de contenu |
 | `GET /appareils` | `{ appareils: AppareilFindayAdmin[] }` : un téléphone par session valable ayant un rapport de version ou un jeton de réveil ; marque et modèle tirés du nom déclaré à la connexion, compte, numéros rattachés (principal d'abord), version, réveil, synchronisation web. Un téléphone sans compte Internet n'y figure jamais |
 | `GET /annonces` | toutes, les plus récentes d'abord, avec cible (id et nom du compte) |
 | `POST /annonces` | `{ texte: { fr, en?, mg? }, lien?, cible?: id de compte, versionMin?, versionMax?, notifier: boolean }` |
 | `DELETE /annonces/:id` | retire l'annonce (`retiree_le`) |
-| `GET /versions` | `{ derniere: { versionCode, versionName, notes } | null, versionMin }` ; `derniere` est lue côté serveur dans `https://github.com/nandrianina-02/Finday/releases/download/test/version.json` |
-| `PUT /reglages` | `{ versionMin?, messagerieInternet?, syncWeb? }` |
+| `GET /versions` | `{ derniere: { versionCode, versionName, notes } | null, versionMin, historique: PublicationFinday[] }` ; `derniere` est lue côté serveur dans `https://github.com/nandrianina-02/Finday/releases/download/test/version.json`. Historique (table `finday_publications`, migration 0018) : date signalée par la CI via `/api/finday-publication` (source `ci`), sinon date où le serveur a lu la version pour la première fois (source `constatee`) ; une date `ci` remplace une date constatée |
+| `PUT /reglages` | `{ versionMin?, messagerieInternet?, syncWeb?, seuilStockage? (10 à 100, % du budget), seuilEcritures? (1 000 à 100 000) }` ; les seuils ne sont pas exposés aux téléphones (`/finday/config`) |
 
 Notification d'une annonce : à tous, message Firebase **par sujet**
 `finday-annonces` (une seule sous-requête), données

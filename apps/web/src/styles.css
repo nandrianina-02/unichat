@@ -22,6 +22,9 @@
   --sur-primaire: #ffffff;
   --danger: #e11d48;
   --danger-doux: #ffe4e8;
+  /* Avertissement (quotas proches du seuil) : couleur d'état, jamais décorative. */
+  --attention: #b45309;
+  --attention-doux: #fef3c7;
   --champ: #f0f2f5;
   --avatar: #dfe3ec;
   --avatar-icone: #ffffff;
@@ -68,6 +71,8 @@
   --sur-primaire: #ffffff;
   --danger: #fb7185;
   --danger-doux: #3b1520;
+  --attention: #fbbf24;
+  --attention-doux: #3a2a0c;
   --champ: #1f2029;
   --avatar: #33354a;
   --avatar-icone: #8e90a6;
@@ -108,6 +113,8 @@
     --sur-primaire: #ffffff;
     --danger: #fb7185;
     --danger-doux: #3b1520;
+    --attention: #fbbf24;
+    --attention-doux: #3a2a0c;
     --champ: #1f2029;
     --avatar: #33354a;
     --avatar-icone: #8e90a6;
@@ -152,6 +159,8 @@
   --color-sur-primaire: var(--sur-primaire);
   --color-danger: var(--danger);
   --color-danger-doux: var(--danger-doux);
+  --color-attention: var(--attention);
+  --color-attention-doux: var(--attention-doux);
   --color-champ: var(--champ);
   --color-avatar: var(--avatar);
   --color-avatar-icone: var(--avatar-icone);

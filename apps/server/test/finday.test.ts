@@ -33,7 +33,7 @@ async function equipe() {
   const t = await preparer();
   // La base est partagée entre les tests : les réglages et le tableau sont globaux, on repart de zéro.
   await t.environnement.DB.batch(
-    ["finday_reglages", "finday_appareils", "jetons_fcm", "finday_annonces", "finday_commandes", "finday_blocs", "finday_plantages"].map((table) => t.environnement.DB.prepare(`DELETE FROM ${table}`)),
+    ["finday_reglages", "finday_appareils", "finday_publications", "finday_annonces", "finday_commandes", "finday_blocs", "finday_plantages"].map((table) => t.environnement.DB.prepare(`DELETE FROM ${table}`)),
   );
   const admin = await personne(t, "admin");
   const ana = await personne(t, "ana");
@@ -63,7 +63,9 @@ describe("Finday : liste des appareils de l'administration", () => {
   it("montre chaque téléphone Finday avec marque, modèle, compte et notifications", async () => {
     const { t, admin, ana, bob } = await equipe();
     await ana.appareil.appel("/api/finday/appareil", { method: "POST", json: { versionCode: 101, versionNom: "1.0.101", syncWeb: false } });
-    await ana.appareil.appel("/api/push/fcm", { method: "POST", json: { jeton: `jeton-ana-${crypto.randomUUID()}` } });
+    // Jeton retiré à la fin : la table est partagée avec les autres fichiers de tests, qui tournent en parallèle.
+    const jeton = `jeton-ana-${crypto.randomUUID()}`;
+    await ana.appareil.appel("/api/push/fcm", { method: "POST", json: { jeton } });
     // Nom déclaré par le téléphone à la connexion (connexion native) : on le pose directement ici.
     await t.environnement.DB.prepare("UPDATE sessions SET appareil = 'TECNO KL4' WHERE utilisateur_id = ?1").bind(ana.id).run();
 
@@ -72,6 +74,7 @@ describe("Finday : liste des appareils de l'administration", () => {
     expect(fiche).toMatchObject({ marque: "Tecno", modele: "KL4", versionNom: "1.0.101", notifications: true, numeros: [] });
     expect(appareils.some((a) => a.utilisateurId === bob.id)).toBe(false);
     expect((await ana.appareil.appel("/api/admin/finday/appareils")).status).toBe(404);
+    await ana.appareil.appel("/api/push/fcm", { method: "DELETE", json: { jeton } });
   });
 
   it("sépare la marque du modèle", () => {
@@ -223,9 +226,64 @@ describe("Finday : administration", () => {
     expect(tableau.comptes).toBe(1);
     expect(tableau.comptesSyncWeb).toBe(1);
     expect(tableau.versions).toEqual([{ code: 7, nom: "1.0.7", nombre: 1 }]);
-    expect(tableau.commandes7j).toEqual({ attente: 0, faite: 0, echec: 0, expiree: 0 });
+    expect(tableau.commandes).toEqual({ attente: 0, faite: 0, echec: 0, expiree: 0 });
+    expect(tableau.periode).toBe("30j");
+    // Rapport sans jeton de réveil : signalé comme tel.
+    expect(tableau.appareilsSansReveil).toBe(1);
     const versions = await json<VersionsFinday>(await admin.appareil.appel("/api/admin/finday/versions"));
-    expect(versions).toEqual({ derniere: null, versionMin: 0 });
+    expect(versions).toEqual({ derniere: null, versionMin: 0, historique: [] });
+  });
+
+  it("limite les chiffres à la période choisie", async () => {
+    const { t, admin, ana } = await equipe();
+    await ana.appareil.appel("/api/finday/appareil", { method: "POST", json: { versionCode: 7, versionNom: "1.0.7", syncWeb: false } });
+    await t.environnement.DB.prepare("UPDATE finday_appareils SET vu_le = ?1").bind(Date.now() - 3 * 24 * HEURE).run();
+    const sur = async (periode: string) => json<TableauFinday>(await admin.appareil.appel(`/api/admin/finday/tableau?periode=${periode}`));
+    expect((await sur("24h")).appareilsActifs).toBe(0);
+    expect((await sur("7j")).appareilsActifs).toBe(1);
+    // Période inconnue : 30 jours.
+    expect((await sur("n-importe")).periode).toBe("30j");
+  });
+
+  it("applique les seuils d'alerte réglés et passe par l'avertissement", async () => {
+    const { t, admin, ana } = await equipe();
+    const DB = t.environnement.DB;
+    await DB.prepare(
+      `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 799)
+       INSERT INTO finday_blocs (utilisateur_id, type, bloc, donnees, taille, maj_le) SELECT ?1, 'sms', 'b' || i, ?2, 1, ?3 FROM n`,
+    )
+      .bind(ana.id, BASE64, Date.now())
+      .run();
+    expect((await admin.appareil.appel("/api/admin/finday/reglages", { method: "PUT", json: { seuilEcritures: 999 } })).status).toBe(400);
+    expect((await admin.appareil.appel("/api/admin/finday/reglages", { method: "PUT", json: { seuilEcritures: 1000, seuilStockage: 50 } })).status).toBe(200);
+    const { quotas } = await json<TableauFinday>(await admin.appareil.appel("/api/admin/finday/tableau"));
+    expect(quotas).toMatchObject({ seuilEcritures: 1000, seuilStockage: 50, ecritures24h: 800, niveauEcritures: "avertissement", niveauStockage: "normal", alerteEcritures: false });
+    // La configuration lue par les téléphones n'expose pas les seuils.
+    const config = await json<ConfigFinday>(await ana.appareil.appel("/api/finday/config"));
+    expect(Object.keys(config).sort()).toEqual(["messagerieInternet", "syncWeb", "versionMin"]);
+  });
+
+  it("rassemble l'activité récente sans aucun contenu", async () => {
+    const { t, admin, ana } = await equipe();
+    const DB = t.environnement.DB;
+    const maintenant = Date.now();
+    await ana.appareil.appel("/api/finday/appareil", { method: "POST", json: { versionCode: 7, versionNom: "1.0.7", syncWeb: true } });
+    await DB.batch([
+      DB.prepare("INSERT INTO finday_blocs (utilisateur_id, type, bloc, donnees, taille, maj_le) VALUES (?1, 'sms', 'index', ?2, 10, ?3)").bind(ana.id, BASE64, maintenant),
+      DB.prepare("INSERT INTO finday_commandes (id, utilisateur_id, donnees, etat, cree_le, traitee_le) VALUES ('c1', ?1, ?2, 'echec', ?3, ?3)").bind(ana.id, BASE64, maintenant - HEURE),
+      DB.prepare("INSERT INTO finday_publications (version_code, version_nom, publiee_le, source) VALUES (7, '1.0.7', ?1, 'ci')").bind(maintenant - 2 * HEURE),
+    ]);
+    const { evenements } = await json<{ evenements: { type: string; statut: string; compteId: string | null }[] }>(
+      await admin.appareil.appel("/api/admin/finday/activite?periode=24h"),
+    );
+    const types = evenements.map((e) => e.type);
+    expect(types).toEqual(expect.arrayContaining(["synchronisation", "commande", "publication", "appareil"]));
+    expect(evenements.find((e) => e.type === "commande")).toMatchObject({ statut: "erreur", compteId: ana.id });
+    expect(JSON.stringify(evenements)).not.toContain(BASE64);
+    expect((await ana.appareil.appel("/api/admin/finday/activite")).status).toBe(404);
+
+    const { historique } = await json<VersionsFinday>(await admin.appareil.appel("/api/admin/finday/versions"));
+    expect(historique).toEqual([expect.objectContaining({ versionCode: 7, source: "ci", appareils: 1 })]);
   });
 });
 

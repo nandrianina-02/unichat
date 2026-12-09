@@ -47,7 +47,11 @@ ${pkcs8}
             if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "jeton-essai", expires_in: 3600 });
             if (url.hostname === "fcm.googleapis.com" && url.pathname.startsWith("/v1/projects/")) {
               const { message } = (await requete.json()) as { message: { token?: string; data: Record<string, string>; android: { priority: string; ttl: string } } };
-              envoisFcm.push({ jeton: message.token, data: message.data, ttl: message.android.ttl, priorite: message.android.priority });
+              // Le journal est commun à tous les fichiers de tests, qui tournent en parallèle : les réveils
+              // d'essai (test/fcm-essai.test.ts) n'y entrent pas, pour ne pas fausser les décomptes des autres.
+              if (message.data?.type !== "essai") {
+                envoisFcm.push({ jeton: message.token, data: message.data, ttl: message.android.ttl, priorite: message.android.priority });
+              }
               // Un jeton contenant « mort » est un appareil désinstallé : Firebase répond 404.
               return message.token?.includes("mort") ? new Response("UNREGISTERED", { status: 404 }) : Response.json({ name: "ok" });
             }

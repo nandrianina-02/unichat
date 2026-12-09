@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { notifierAnnonce } from "../lib/finday";
+import { derniereVersion, notifierAnnonce, noterPublication } from "../lib/finday";
 import { Refus } from "../lib/erreurs";
 import type { AppEnv } from "../types";
 import { MINUTE, ip, limiter } from "./outils";
@@ -24,6 +24,9 @@ publicationFinday.post("/", async (c) => {
   if (!attendue || !recue || !(await memeValeur(recue, attendue))) throw new Refus(404, "introuvable", "Adresse inconnue.");
   const { maintenant, recuperer } = c.get("deps");
   await notifierAnnonce(c.env, null, recuperer, maintenant());
+  // Historique des publications de l'administration : la date exacte vient d'ici.
+  const version = await derniereVersion(recuperer);
+  if (version) await noterPublication(c.env.DB, version, "ci", maintenant());
   return c.body(null, 204);
 });
 

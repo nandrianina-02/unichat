@@ -7,8 +7,13 @@ import {
   MAX_PLANTAGES_FINDAY,
   QUOTA_BLOCS_FINDAY,
   QUOTA_OCTETS_FINDAY,
+  LIMITE_ECRITURES_JOUR_D1,
   SUJET_ANNONCES_FINDAY,
   type AnnonceFinday,
+  type EvenementFinday,
+  type NiveauQuota,
+  type PeriodeFinday,
+  type PublicationFinday,
   type AnnonceFindayAdmin,
   type AppareilFinday,
   type CommandeFinday,
@@ -68,6 +73,8 @@ export async function ecrireReglages(db: D1Database, r: ReglagesFinday, maintena
   if (r.versionMin !== undefined) lignes.push(["version_min", String(r.versionMin)]);
   if (r.messagerieInternet !== undefined) lignes.push(["messagerie_internet", r.messagerieInternet ? "1" : "0"]);
   if (r.syncWeb !== undefined) lignes.push(["sync_web", r.syncWeb ? "1" : "0"]);
+  if (r.seuilStockage !== undefined) lignes.push(["seuil_stockage", String(r.seuilStockage)]);
+  if (r.seuilEcritures !== undefined) lignes.push(["seuil_ecritures", String(r.seuilEcritures)]);
   if (lignes.length > 0) {
     await db.batch(
       lignes.map(([cle, valeur]) =>
@@ -79,6 +86,35 @@ export async function ecrireReglages(db: D1Database, r: ReglagesFinday, maintena
   }
   return lireConfig(db);
 }
+
+/**
+ * Seuils d'alerte des quotas, réglables depuis l'administration. Ils ne font
+ * pas partie de ConfigFinday : celle-ci est lue par les téléphones, que ces
+ * seuils ne concernent pas.
+ */
+export async function lireSeuils(db: D1Database): Promise<{ seuilStockage: number; seuilEcritures: number }> {
+  const { results } = await db
+    .prepare("SELECT cle, valeur FROM finday_reglages WHERE cle IN ('seuil_stockage', 'seuil_ecritures')")
+    .all<{ cle: string; valeur: string }>();
+  const valeurs = new Map(results.map((r) => [r.cle, Number(r.valeur)]));
+  const stockage = valeurs.get("seuil_stockage");
+  const ecritures = valeurs.get("seuil_ecritures");
+  return {
+    seuilStockage: stockage !== undefined && Number.isInteger(stockage) && stockage >= 10 && stockage <= 100 ? stockage : Math.round(ALERTE_STOCKAGE_FINDAY * 100),
+    seuilEcritures:
+      ecritures !== undefined && Number.isInteger(ecritures) && ecritures >= 1_000 && ecritures <= LIMITE_ECRITURES_JOUR_D1 ? ecritures : ALERTE_ECRITURES_JOUR_FINDAY,
+  };
+}
+
+/** Normal sous 75 % du seuil, avertissement au-delà, critique une fois le seuil atteint. */
+export function niveauQuota(valeur: number, seuil: number): NiveauQuota {
+  if (seuil <= 0) return "normal";
+  if (valeur >= seuil) return "critique";
+  return valeur >= seuil * 0.75 ? "avertissement" : "normal";
+}
+
+/** Durée de chaque période d'observation du tableau de bord. */
+export const DUREES_PERIODE: Record<PeriodeFinday, number> = { "24h": JOUR, "7j": 7 * JOUR, "30j": 30 * JOUR };
 
 /** La synchronisation vers le web peut être coupée par l'administration, pour tous les comptes. */
 export async function exigerSyncActive(db: D1Database): Promise<void> {
@@ -414,36 +450,42 @@ export async function expirerCommandes(db: D1Database, maintenant: number): Prom
 
 // --- Administration ------------------------------------------------------------------
 
-export async function tableauFinday(db: D1Database, maintenant: number): Promise<TableauFinday> {
-  const actifs = maintenant - APPAREIL_ACTIF;
+export async function tableauFinday(db: D1Database, maintenant: number, periode: PeriodeFinday = "30j"): Promise<TableauFinday> {
+  const debut = maintenant - DUREES_PERIODE[periode];
+  // Un appareil sans rapport de version (versions anciennes) n'est connu que par son jeton de réveil,
+  // réinscrit à chaque démarrage : la date du jeton tient lieu de dernière activité.
   const resume = await db
     .prepare(
       `SELECT
          (SELECT COUNT(*) FROM finday_appareils WHERE vu_le > ?1)
-           + (SELECT COUNT(*) FROM jetons_fcm j WHERE NOT EXISTS (SELECT 1 FROM finday_appareils a WHERE a.session_id = j.session_id)) AS appareils,
+           + (SELECT COUNT(*) FROM jetons_fcm j WHERE j.cree_le > ?1
+              AND NOT EXISTS (SELECT 1 FROM finday_appareils a WHERE a.session_id = j.session_id)) AS appareils,
+         (SELECT COUNT(*) FROM finday_appareils a JOIN sessions s ON s.id = a.session_id
+          WHERE a.vu_le > ?1 AND s.revoquee_le IS NULL AND s.expire_le > ?2
+          AND NOT EXISTS (SELECT 1 FROM jetons_fcm j WHERE j.session_id = a.session_id)) AS sans_reveil,
          (SELECT COUNT(*) FROM (
            SELECT utilisateur_id FROM finday_appareils WHERE vu_le > ?1
-           UNION SELECT utilisateur_id FROM jetons_fcm
+           UNION SELECT utilisateur_id FROM jetons_fcm WHERE cree_le > ?1
          )) AS comptes,
          (SELECT COUNT(DISTINCT utilisateur_id) FROM finday_appareils WHERE vu_le > ?1 AND sync_web = 1) AS comptes_sync,
          (SELECT COUNT(*) FROM finday_blocs) AS blocs,
          (SELECT COALESCE(SUM(taille), 0) FROM finday_blocs) AS octets`,
     )
-    .bind(actifs)
+    .bind(debut, maintenant)
     .first<Record<string, number>>();
   const { results: versions } = await db
     .prepare(
       `SELECT version_code AS code, version_nom AS nom, COUNT(*) AS nombre FROM finday_appareils
        WHERE vu_le > ?1 GROUP BY version_code, version_nom ORDER BY version_code DESC`,
     )
-    .bind(actifs)
+    .bind(debut)
     .all<{ code: number; nom: string; nombre: number }>();
-  const { results: commandes } = await db
+  const { results: lignesCommandes } = await db
     .prepare("SELECT etat, COUNT(*) AS n FROM finday_commandes WHERE cree_le > ?1 GROUP BY etat")
-    .bind(maintenant - 7 * JOUR)
+    .bind(debut)
     .all<{ etat: EtatCommandeFinday; n: number }>();
-  const commandes7j: Record<EtatCommandeFinday, number> = { attente: 0, faite: 0, echec: 0, expiree: 0 };
-  for (const c of commandes) if (c.etat in commandes7j) commandes7j[c.etat] = c.n;
+  const commandes: Record<EtatCommandeFinday, number> = { attente: 0, faite: 0, echec: 0, expiree: 0 };
+  for (const c of lignesCommandes) if (c.etat in commandes) commandes[c.etat] = c.n;
   const octets = resume?.octets ?? 0;
   const { results: gros } = await db
     .prepare(
@@ -454,26 +496,144 @@ export async function tableauFinday(db: D1Database, maintenant: number): Promise
     .all<GrosCompteFinday>();
   // Un bloc n'est réécrit que si son contenu change : le nombre de blocs touchés en 24 h est l'estimation
   // des écritures de Finday (les commandes et rapports d'appareil s'y ajoutent, en nombre négligeable).
+  // Le quota de D1 est journalier : cette mesure reste sur 24 h quelle que soit la période affichée.
   const recents = await db.prepare("SELECT COUNT(*) AS n FROM finday_blocs WHERE maj_le > ?1").bind(maintenant - JOUR).first<{ n: number }>();
   const ecritures24h = recents?.n ?? 0;
   const partStockage = octets / BUDGET_OCTETS_FINDAY;
+  const { seuilStockage, seuilEcritures } = await lireSeuils(db);
+  const niveauStockage = niveauQuota(partStockage * 100, seuilStockage);
+  const niveauEcritures = niveauQuota(ecritures24h, seuilEcritures);
   return {
+    periode,
     appareilsActifs: resume?.appareils ?? 0,
+    appareilsSansReveil: resume?.sans_reveil ?? 0,
     comptes: resume?.comptes ?? 0,
     versions,
     comptesSyncWeb: resume?.comptes_sync ?? 0,
     blocs: resume?.blocs ?? 0,
     octets,
-    commandes7j,
+    commandes,
     quotas: {
       budgetOctets: BUDGET_OCTETS_FINDAY,
       partStockage,
       grosComptes: gros,
       ecritures24h,
-      alerteStockage: partStockage > ALERTE_STOCKAGE_FINDAY,
-      alerteEcritures: ecritures24h > ALERTE_ECRITURES_JOUR_FINDAY,
+      limiteEcritures: LIMITE_ECRITURES_JOUR_D1,
+      seuilStockage,
+      seuilEcritures,
+      niveauStockage,
+      niveauEcritures,
+      alerteStockage: niveauStockage === "critique",
+      alerteEcritures: niveauEcritures === "critique",
     },
   };
+}
+
+// --- Publications et activité récente -------------------------------------------------
+
+/** Note une version publiée. La première date connue est gardée, sauf qu'une date de la CI remplace une date constatée. */
+export async function noterPublication(db: D1Database, v: VersionPubliee, source: "ci" | "constatee", maintenant: number): Promise<void> {
+  await db
+    .prepare("INSERT INTO finday_publications (version_code, version_nom, publiee_le, source) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (version_code) DO UPDATE SET publiee_le = excluded.publiee_le, source = 'ci' WHERE excluded.source = 'ci' AND finday_publications.source = 'constatee'")
+    .bind(v.versionCode, v.versionName, maintenant, source)
+    .run();
+}
+
+/** Publications connues, la plus récente d'abord, avec le nombre d'appareils actifs (30 j) sur chacune. */
+export async function historiquePublications(db: D1Database, maintenant: number, limite = 20): Promise<PublicationFinday[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT p.version_code, p.version_nom, p.publiee_le, p.source,
+              (SELECT COUNT(*) FROM finday_appareils a WHERE a.version_code = p.version_code AND a.vu_le > ?1) AS appareils
+       FROM finday_publications p ORDER BY p.version_code DESC LIMIT ?2`,
+    )
+    .bind(maintenant - APPAREIL_ACTIF, limite)
+    .all<{ version_code: number; version_nom: string; publiee_le: number; source: "ci" | "constatee"; appareils: number }>();
+  return results.map((l) => ({ versionCode: l.version_code, versionNom: l.version_nom, le: l.publiee_le, source: l.source, appareils: l.appareils }));
+}
+
+const LIBELLES_COMMANDE: Record<EtatCommandeFinday, { texte: string; statut: EvenementFinday["statut"] }> = {
+  attente: { texte: "en attente du téléphone", statut: "attente" },
+  faite: { texte: "envoyé par le téléphone", statut: "ok" },
+  echec: { texte: "échec sur le téléphone", statut: "erreur" },
+  expiree: { texte: "expiré sans réponse du téléphone", statut: "erreur" },
+};
+
+/**
+ * Activité récente de Finday dans la période : commandes du web, synchronisations,
+ * nouveaux appareils, plantages, publications, annonces et réglages. Seulement
+ * des dates, des états et des décomptes : aucun contenu de SMS ni de bloc.
+ */
+export async function activiteFinday(db: D1Database, maintenant: number, periode: PeriodeFinday, limite = 60): Promise<EvenementFinday[]> {
+  const debut = maintenant - DUREES_PERIODE[periode];
+  const [commandes, syncs, appareils, plantages, publications, annonces, reglages] = await db.batch([
+    db
+      .prepare(
+        `SELECT c.utilisateur_id, COALESCE(u.nom, '') AS nom, c.etat, c.cree_le, c.traitee_le FROM finday_commandes c
+         LEFT JOIN utilisateurs u ON u.id = c.utilisateur_id WHERE c.cree_le > ?1 ORDER BY c.cree_le DESC LIMIT ?2`,
+      )
+      .bind(debut, limite),
+    db
+      .prepare(
+        `SELECT b.utilisateur_id, COALESCE(u.nom, '') AS nom, MAX(b.maj_le) AS le, COUNT(*) AS blocs FROM finday_blocs b
+         LEFT JOIN utilisateurs u ON u.id = b.utilisateur_id WHERE b.maj_le > ?1 GROUP BY b.utilisateur_id ORDER BY le DESC LIMIT ?2`,
+      )
+      .bind(debut, limite),
+    db
+      .prepare(
+        `SELECT s.utilisateur_id, COALESCE(u.nom, '') AS nom, s.appareil, s.cree_le FROM sessions s
+         JOIN utilisateurs u ON u.id = s.utilisateur_id
+         WHERE s.cree_le > ?1 AND (EXISTS (SELECT 1 FROM finday_appareils a WHERE a.session_id = s.id)
+                                   OR EXISTS (SELECT 1 FROM jetons_fcm j WHERE j.session_id = s.id))
+         ORDER BY s.cree_le DESC LIMIT ?2`,
+      )
+      .bind(debut, limite),
+    db.prepare("SELECT version_nom, appareil, recu_le FROM finday_plantages WHERE recu_le > ?1 ORDER BY recu_le DESC LIMIT ?2").bind(debut, limite),
+    db.prepare("SELECT version_nom, publiee_le, source FROM finday_publications WHERE publiee_le > ?1 ORDER BY publiee_le DESC LIMIT ?2").bind(debut, limite),
+    db.prepare("SELECT texte_fr, cible_utilisateur_id, publiee_le FROM finday_annonces WHERE publiee_le > ?1 ORDER BY publiee_le DESC LIMIT ?2").bind(debut, limite),
+    db
+      .prepare("SELECT admin_nom, action, detail, cree_le FROM actions_admin WHERE cible_type = 'finday' AND action = 'finday_reglages' AND cree_le > ?1 ORDER BY cree_le DESC LIMIT ?2")
+      .bind(debut, limite),
+  ]);
+  const evenements: EvenementFinday[] = [];
+  for (const c of commandes!.results as { utilisateur_id: string; nom: string; etat: EtatCommandeFinday; cree_le: number; traitee_le: number | null }[]) {
+    const libelle = LIBELLES_COMMANDE[c.etat] ?? { texte: c.etat, statut: "info" as const };
+    evenements.push({ type: "commande", le: c.traitee_le ?? c.cree_le, titre: `SMS demandé depuis le web : ${libelle.texte}`, detail: c.nom || null, statut: libelle.statut, compteId: c.utilisateur_id });
+  }
+  for (const s of syncs!.results as { utilisateur_id: string; nom: string; le: number; blocs: number }[]) {
+    evenements.push({
+      type: "synchronisation",
+      le: s.le,
+      titre: "Synchronisation vers le web",
+      detail: `${s.nom || "Compte sans nom"} · ${s.blocs} ${s.blocs > 1 ? "blocs mis à jour" : "bloc mis à jour"}`,
+      statut: "ok",
+      compteId: s.utilisateur_id,
+    });
+  }
+  for (const a of appareils!.results as { utilisateur_id: string; nom: string; appareil: string; cree_le: number }[]) {
+    evenements.push({ type: "appareil", le: a.cree_le, titre: `Appareil connecté : ${a.appareil}`, detail: a.nom || null, statut: "info", compteId: a.utilisateur_id });
+  }
+  for (const p of plantages!.results as { version_nom: string; appareil: string; recu_le: number }[]) {
+    evenements.push({ type: "plantage", le: p.recu_le, titre: `Plantage signalé, version ${p.version_nom}`, detail: p.appareil, statut: "erreur", compteId: null });
+  }
+  for (const p of publications!.results as { version_nom: string; publiee_le: number; source: "ci" | "constatee" }[]) {
+    evenements.push({
+      type: "publication",
+      le: p.publiee_le,
+      titre: `Version ${p.version_nom} publiée`,
+      detail: p.source === "ci" ? "signalée par la construction" : "constatée sur GitHub, date approximative",
+      statut: "ok",
+      compteId: null,
+    });
+  }
+  for (const a of annonces!.results as { texte_fr: string; cible_utilisateur_id: string | null; publiee_le: number }[]) {
+    const texte = a.texte_fr.length > 90 ? `${a.texte_fr.slice(0, 89)}…` : a.texte_fr;
+    evenements.push({ type: "annonce", le: a.publiee_le, titre: a.cible_utilisateur_id ? "Annonce à un compte" : "Annonce à tous", detail: texte, statut: "info", compteId: a.cible_utilisateur_id });
+  }
+  for (const r of reglages!.results as { admin_nom: string; detail: string | null; cree_le: number }[]) {
+    evenements.push({ type: "reglages", le: r.cree_le, titre: "Réglages Finday modifiés", detail: r.admin_nom, statut: "info", compteId: null });
+  }
+  return evenements.sort((a, b) => b.le - a.le).slice(0, limite);
 }
 
 /**

@@ -1,14 +1,17 @@
 import { Hono, type Context } from "hono";
-import { schemaNouvelleAnnonceFinday, schemaReglagesFinday, type VersionsFinday } from "@unichat/shared";
+import { schemaNouvelleAnnonceFinday, schemaPeriodeFinday, schemaReglagesFinday, type VersionsFinday } from "@unichat/shared";
 import { tracer, type Trace } from "../lib/admin";
 import { refus } from "../lib/erreurs";
 import {
+  activiteFinday,
   annoncesAdmin,
   appareilsFinday,
   creerAnnonce,
   derniereVersion,
   ecrireReglages,
+  historiquePublications,
   lireConfig,
+  noterPublication,
   notifierAnnonce,
   plantagesAdmin,
   retirerAnnonce,
@@ -30,7 +33,14 @@ async function administrateur(c: Context<AppEnv>): Promise<Trace["admin"]> {
   return { id, nom: ligne?.nom ?? "Administration" };
 }
 
-adminFinday.get("/tableau", async (c) => c.json(await tableauFinday(c.env.DB, c.get("deps").maintenant())));
+// Période inconnue ou absente : 30 jours (schemaPeriodeFinday retombe sur cette valeur).
+adminFinday.get("/tableau", async (c) =>
+  c.json(await tableauFinday(c.env.DB, c.get("deps").maintenant(), schemaPeriodeFinday.parse(c.req.query("periode")))),
+);
+
+adminFinday.get("/activite", async (c) =>
+  c.json({ evenements: await activiteFinday(c.env.DB, c.get("deps").maintenant(), schemaPeriodeFinday.parse(c.req.query("periode"))) }),
+);
 
 adminFinday.get("/utilisateurs", async (c) => c.json({ utilisateurs: await utilisateursFinday(c.env.DB) }));
 
@@ -86,9 +96,15 @@ adminFinday.delete("/annonces/:id", async (c) => {
 });
 
 adminFinday.get("/versions", async (c) => {
+  const { recuperer, maintenant: horloge } = c.get("deps");
+  const maintenant = horloge();
+  const derniere = await derniereVersion(recuperer);
+  // Sans signalement de la CI, la version publiée est notée la première fois qu'on la lit (date approximative).
+  if (derniere) await noterPublication(c.env.DB, derniere, "constatee", maintenant);
   const reponse: VersionsFinday = {
-    derniere: await derniereVersion(c.get("deps").recuperer),
+    derniere,
     versionMin: (await lireConfig(c.env.DB)).versionMin,
+    historique: await historiquePublications(c.env.DB, maintenant),
   };
   return c.json(reponse);
 });
