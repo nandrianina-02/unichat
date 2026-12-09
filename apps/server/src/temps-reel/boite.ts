@@ -544,7 +544,7 @@ export class Boite extends DurableObject<Bindings> {
     if (sourdine && Number(sourdine.valeur) > maintenant && !message.mentions?.includes(moi)) return;
 
     // Appareils Finday : un message de réveil sans contenu, par Firebase.
-    await this.reveillerFinday(moi, message.conversation, maintenant).catch((e) => console.warn("réveil Finday impossible", String(e)));
+    await this.reveillerFinday(moi, message.conversation, maintenant, undefined, message.de).catch((e) => console.warn("réveil Finday impossible", String(e)));
     if (!cles) return;
 
     // Chaque abonnement appartient à une session, donc à un appareil : il reçoit sa propre clé.
@@ -583,7 +583,7 @@ export class Boite extends DurableObject<Bindings> {
    * Réveil des appareils Finday de ce compte (sessions valables). Rien n'est
    * envoyé tant que le secret FCM_COMPTE_SERVICE n'est pas posé.
    */
-  private async reveillerFinday(moi: string, conversation: string, maintenant: number, urgence?: "appel"): Promise<void> {
+  private async reveillerFinday(moi: string, conversation: string, maintenant: number, urgence?: "appel", de?: string): Promise<void> {
     const compte = lireCompteService(this.env.FCM_COMPTE_SERVICE);
     if (!compte) return;
     const { results: jetons } = await this.env.DB.prepare(
@@ -598,7 +598,9 @@ export class Boite extends DurableObject<Bindings> {
         // l'offre), et durée de vie de 60 s, au-delà de laquelle l'offre serait périmée.
         const { jetonMort, erreur } = urgence
           ? await envoyerFcm(compte, jeton, { type: "appel" }, (e, i) => fetch(e, i), maintenant, DUREE_VIE_APPEL_SECONDES)
-          : await envoyerFcm(compte, jeton, { type: "message", conversation }, (e, i) => fetch(e, i), maintenant);
+          : // « de » : identifiant opaque de l'expéditeur, sans nom ni texte. Finday y lit le nom dans son
+            // propre annuaire et affiche la notification sans attendre la synchronisation.
+            await envoyerFcm(compte, jeton, { type: "message", conversation, ...(de ? { de } : {}) }, (e, i) => fetch(e, i), maintenant);
         if (erreur) console.warn("réveil Finday refusé par Google", erreur);
         if (jetonMort) await this.env.DB.prepare("DELETE FROM jetons_fcm WHERE jeton = ?1").bind(jeton).run();
       }),

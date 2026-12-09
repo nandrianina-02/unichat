@@ -104,11 +104,12 @@ describe("appel entrant : indice d'urgence", () => {
   });
 
   it("sans le champ : réveil ordinaire pour un message, aucun pour une action", async () => {
-    const { envoyer } = await duo("jeton-bob-appareil-un-0123456789");
+    const { envoyer, ana } = await duo("jeton-bob-appareil-un-0123456789");
     await envoyer({ genre: "message" });
     const envois = await attendreEnvois(1);
     expect(envois).toHaveLength(1);
-    expect(envois[0]).toMatchObject({ data: { type: "message" }, ttl: "86400s", priorite: "HIGH" });
+    // L'expéditeur (identifiant opaque) accompagne le réveil : Finday affiche son nom sans attendre la synchronisation.
+    expect(envois[0]).toMatchObject({ data: { type: "message", de: ana.id }, ttl: "86400s", priorite: "HIGH" });
     await viderJournalFcm();
     await envoyer({ genre: "action" });
     await new Promise((r) => setTimeout(r, 300));

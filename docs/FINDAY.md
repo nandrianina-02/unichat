@@ -580,8 +580,9 @@ voix Opus, chiffrés de bout en bout par DTLS-SRTP.
 - **Réveil** : `apps/server/src/temps-reel/boite.ts`, méthode `reveillerFinday` (appelée par
   `recevoir` dans la boîte du destinataire). Avec `urgence` : Firebase `data: { type: "appel" }`
   (sans identifiant de discussion), priorité `HIGH`, `ttl: "60s"`
-  (`DUREE_VIE_APPEL_SECONDES`, `lib/fcm.ts`). Sans : `{ type: "message", conversation }`, un jour,
-  inchangé. Le réveil d'appel ignore la sourdine et ne déclenche pas de Web Push. Une action sans
+  (`DUREE_VIE_APPEL_SECONDES`, `lib/fcm.ts`). Sans : `{ type: "message", conversation, de }`, un jour,
+  inchangé. `de` est l'identifiant opaque de l'expéditeur (ni nom ni texte) : Finday y lit le nom dans
+  sa base et affiche « Nouveau message » dès le réveil, avant la synchronisation qui y met le texte. Le réveil d'appel ignore la sourdine et ne déclenche pas de Web Push. Une action sans
   `urgence` ne réveille personne, comme avant. Jetons morts oubliés dans les deux cas.
 - **Plafond d'envoi** : il existait un plafond de 20 envois par 10 s et par session (compteur en
   mémoire de la boîte), commun aux messages et aux actions. Les candidats ICE groupés toutes les
