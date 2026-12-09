@@ -303,6 +303,15 @@ Notification d'une annonce : à tous, message Firebase **par sujet**
 (`jetons_fcm`). Finday s'abonne au sujet quand ses notifications Internet
 sont actives.
 
+Réveil d'essai : `POST /api/push/fcm/essai` (10 par heure) envoie
+`{ "type": "essai" }` à chaque appareil Finday du compte et répond
+`{ projet, appareils, resultats: [{ accepte, erreur? }] }`. `projet` est le
+projet Firebase de la clé du serveur, que Finday compare au sien ; `erreur`
+est le code du refus de Google (`SENDER_ID_MISMATCH`, `THIRD_PARTY_AUTH_ERROR`,
+`HTTP_404`…), jamais le jeton. Sans secret `FCM_COMPTE_SERVICE` : 503
+`notifications_indisponibles`. Les refus du réveil réel sont désormais
+consignés dans les journaux du Worker (« réveil Finday refusé par Google »).
+
 Nouvelles actions d'administration : `finday_annonce`, `finday_annonce_retiree`,
 `finday_reglages` ; nouveau `cibleType` : `finday`.
 

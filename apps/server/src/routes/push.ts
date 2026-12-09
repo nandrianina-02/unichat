@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { schemaAbonnementPush, schemaJetonFcm } from "@unichat/shared";
 import { Refus, refus } from "../lib/erreurs";
+import { essayerReveil } from "../lib/finday";
 import { clePubliqueVapid, serviceAutorise } from "../lib/push";
 import type { AppEnv, Bindings } from "../types";
 import { exigerSession } from "./garde";
@@ -76,4 +77,18 @@ push.delete("/fcm", async (c) => {
     .bind(jeton, c.get("session").utilisateur_id)
     .run();
   return c.body(null, 204);
+});
+
+/**
+ * Réveil d'essai vers mes propres appareils Finday, lancé depuis ses réglages :
+ * il rend visible le refus éventuel de Google (clé d'un autre projet Firebase,
+ * jeton périmé), que le réveil réel ne peut signaler à personne.
+ */
+push.post("/fcm/essai", async (c) => {
+  const session = c.get("session");
+  await limiter(c, `fcm-essai:${session.utilisateur_id}`, 10, 60 * MINUTE);
+  const deps = c.get("deps");
+  const resultat = await essayerReveil(c.env, session.utilisateur_id, deps.recuperer, deps.maintenant());
+  if (!resultat) throw new Refus(503, "notifications_indisponibles", "Les notifications ne sont pas encore configurées sur ce serveur.");
+  return c.json(resultat);
 });

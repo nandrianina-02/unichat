@@ -544,7 +544,7 @@ export class Boite extends DurableObject<Bindings> {
     if (sourdine && Number(sourdine.valeur) > maintenant && !message.mentions?.includes(moi)) return;
 
     // Appareils Finday : un message de réveil sans contenu, par Firebase.
-    await this.reveillerFinday(moi, message.conversation, maintenant).catch(() => undefined);
+    await this.reveillerFinday(moi, message.conversation, maintenant).catch((e) => console.warn("réveil Finday impossible", String(e)));
     if (!cles) return;
 
     // Chaque abonnement appartient à une session, donc à un appareil : il reçoit sa propre clé.
@@ -596,9 +596,10 @@ export class Boite extends DurableObject<Bindings> {
       jetons.map(async ({ jeton }) => {
         // Appel : données sans identifiant de discussion (Finday se synchronise et lit
         // l'offre), et durée de vie de 60 s, au-delà de laquelle l'offre serait périmée.
-        const { jetonMort } = urgence
+        const { jetonMort, erreur } = urgence
           ? await envoyerFcm(compte, jeton, { type: "appel" }, (e, i) => fetch(e, i), maintenant, DUREE_VIE_APPEL_SECONDES)
           : await envoyerFcm(compte, jeton, { type: "message", conversation }, (e, i) => fetch(e, i), maintenant);
+        if (erreur) console.warn("réveil Finday refusé par Google", erreur);
         if (jetonMort) await this.env.DB.prepare("DELETE FROM jetons_fcm WHERE jeton = ?1").bind(jeton).run();
       }),
     );

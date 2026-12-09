@@ -74,7 +74,7 @@ async function jetonAcces(compte: CompteService, recuperer: typeof fetch, mainte
       assertion: `${entete}.${charge}.${base64url(signature)}`,
     }),
   });
-  if (!reponse.ok) throw new Error(`jeton FCM refusé (${reponse.status})`);
+  if (!reponse.ok) throw new Error(`jeton d'accès Google refusé : ${codeErreurFcm(reponse.status, await reponse.text().catch(() => ""))}`);
   const json = (await reponse.json()) as { access_token: string; expires_in: number };
   jetonEnCache = { valeur: json.access_token, expire: maintenant + json.expires_in * 1000, compte: compte.client_email };
   return json.access_token;
@@ -116,11 +116,27 @@ export async function envoyerFcm(
   recuperer: typeof fetch,
   maintenant: number,
   dureeVieSecondes: number = DUREE_VIE_FCM_DEFAUT,
-): Promise<{ jetonMort: boolean }> {
+): Promise<{ jetonMort: boolean; erreur?: string }> {
   const reponse = await poster(compte, { token: jeton }, donnees, recuperer, maintenant, dureeVieSecondes);
   if (reponse.ok) return { jetonMort: false };
   const texte = await reponse.text().catch(() => "");
-  return { jetonMort: reponse.status === 404 || texte.includes("UNREGISTERED") };
+  return { jetonMort: reponse.status === 404 || texte.includes("UNREGISTERED"), erreur: codeErreurFcm(reponse.status, texte) };
+}
+
+/**
+ * Code du refus de Google (SENDER_ID_MISMATCH, THIRD_PARTY_AUTH_ERROR…), sans
+ * rien d'autre de la réponse : c'est lui qui dit si la clé du serveur et
+ * l'application appartiennent au même projet Firebase. Jamais le jeton.
+ */
+export function codeErreurFcm(statut: number, texte: string): string {
+  try {
+    const e = (JSON.parse(texte) as { error?: { status?: string; details?: { errorCode?: string }[] } }).error;
+    const code = e?.details?.find((d) => d.errorCode)?.errorCode ?? e?.status;
+    if (code && /^[A-Z_]{3,40}$/.test(code)) return code;
+  } catch {
+    // Réponse qui n'est pas du JSON : le statut HTTP suffit.
+  }
+  return `HTTP_${statut}`;
 }
 
 /**

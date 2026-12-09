@@ -217,10 +217,53 @@ export async function reveillerAppareils(
     .all<{ jeton: string }>();
   await Promise.allSettled(
     jetons.map(async ({ jeton }) => {
-      const { jetonMort } = await envoyerFcm(compte, jeton, donnees, recuperer, maintenant);
+      const { jetonMort, erreur } = await envoyerFcm(compte, jeton, donnees, recuperer, maintenant);
+      if (erreur) console.warn("réveil Finday refusé par Google", erreur);
       if (jetonMort) await env.DB.prepare("DELETE FROM jetons_fcm WHERE jeton = ?1").bind(jeton).run();
     }),
   );
+}
+
+export interface ResultatEssaiReveil {
+  /** Projet Firebase de la clé du serveur : Finday le compare au sien (il n'a rien de secret, il figure dans l'application). */
+  projet: string;
+  appareils: number;
+  /** Un résultat par appareil, sans le jeton : vrai si Google a accepté, sinon le code de son refus. */
+  resultats: { accepte: boolean; erreur?: string }[];
+}
+
+/**
+ * Réveil d'essai vers les appareils Finday du compte qui le demande. Sans lui,
+ * un refus de Google reste invisible : le réveil réel part après la réponse à
+ * l'expéditeur et n'a personne à qui le dire.
+ */
+export async function essayerReveil(
+  env: Bindings,
+  utilisateurId: string,
+  recuperer: typeof fetch,
+  maintenant: number,
+): Promise<ResultatEssaiReveil | null> {
+  const compte = lireCompteService(env.FCM_COMPTE_SERVICE);
+  if (!compte) return null;
+  const { results: jetons } = await env.DB.prepare(
+    `SELECT j.jeton FROM jetons_fcm j JOIN sessions s ON s.id = j.session_id
+     WHERE j.utilisateur_id = ?1 AND s.revoquee_le IS NULL AND s.expire_le > ?2 LIMIT 10`,
+  )
+    .bind(utilisateurId, maintenant)
+    .all<{ jeton: string }>();
+  const resultats = await Promise.all(
+    jetons.map(async ({ jeton }) => {
+      try {
+        const { jetonMort, erreur } = await envoyerFcm(compte, jeton, { type: "essai" }, recuperer, maintenant, 300);
+        if (jetonMort) await env.DB.prepare("DELETE FROM jetons_fcm WHERE jeton = ?1").bind(jeton).run();
+        return erreur ? { accepte: false, erreur } : { accepte: true };
+      } catch (e) {
+        // Jeton d'accès Google refusé : la clé de service elle-même est en cause.
+        return { accepte: false, erreur: e instanceof Error ? e.message.slice(0, 120) : "ERREUR" };
+      }
+    }),
+  );
+  return { projet: compte.project_id, appareils: jetons.length, resultats };
 }
 
 /** Annonce : au sujet pour tous (une sous-requête), aux jetons du compte quand elle est ciblée. */

@@ -255,6 +255,10 @@ export async function preparer(options: { stockage?: boolean; sms?: boolean } = 
         { status: 201 },
       );
     }
+    // Firebase (réveil d'essai) : le faux service de vitest.config.ts, comme pour les boîtes aux lettres.
+    if (url.startsWith("https://fcm.googleapis.com/") || (url === "https://oauth2.googleapis.com/token" && String(init?.body).includes("jwt-bearer"))) {
+      return fetch(entree, init);
+    }
     return (await karaks.recuperer(url, init)) ?? (await mess.recuperer(url, init)) ?? google.recuperer(entree, init);
   };
   const app = creerApp({ recuperer, maintenant: () => maintenant });
