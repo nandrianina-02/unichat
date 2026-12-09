@@ -51,6 +51,10 @@ describe("code de refus de Google", () => {
     });
     expect(codeErreurFcm(403, texte)).toBe("SENDER_ID_MISMATCH");
     expect(codeErreurFcm(401, JSON.stringify({ error: { status: "UNAUTHENTICATED" } }))).toBe("UNAUTHENTICATED");
+    const desactivee = JSON.stringify({
+      error: { status: "PERMISSION_DENIED", details: [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "SERVICE_DISABLED" }] },
+    });
+    expect(codeErreurFcm(403, desactivee)).toBe("SERVICE_DISABLED");
     expect(codeErreurFcm(502, "<html>")).toBe("HTTP_502");
   });
 });

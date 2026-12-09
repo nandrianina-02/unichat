@@ -130,8 +130,9 @@ export async function envoyerFcm(
  */
 export function codeErreurFcm(statut: number, texte: string): string {
   try {
-    const e = (JSON.parse(texte) as { error?: { status?: string; details?: { errorCode?: string }[] } }).error;
-    const code = e?.details?.find((d) => d.errorCode)?.errorCode ?? e?.status;
+    const e = (JSON.parse(texte) as { error?: { status?: string; details?: { errorCode?: string; reason?: string }[] } }).error;
+    // « reason » distingue SERVICE_DISABLED (API Cloud Messaging non activée dans le projet) d'un simple PERMISSION_DENIED.
+    const code = e?.details?.find((d) => d.errorCode)?.errorCode ?? e?.details?.find((d) => d.reason)?.reason ?? e?.status;
     if (code && /^[A-Z_]{3,40}$/.test(code)) return code;
   } catch {
     // Réponse qui n'est pas du JSON : le statut HTTP suffit.
