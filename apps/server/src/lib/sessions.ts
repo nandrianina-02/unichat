@@ -9,8 +9,10 @@ const JOUR = 24 * HEURE;
 export const DUREES = {
   /** Session fermée après ce délai sans activité. */
   inactivite: 30 * JOUR,
-  /** Durée de vie maximale : il faut repasser par Google au-delà. */
+  /** Durée de vie maximale : il faut repasser par Google au-delà (sauf téléphone actif, voir verifierSession). */
   maximale: 90 * JOUR,
+  /** Téléphone : session fermée seulement après ce délai sans aucune activité. */
+  inactiviteTelephone: 365 * JOUR,
   /** Le jeton change à cette fréquence. */
   rotation: 12 * HEURE,
   /** L'ancien jeton reste accepté ce temps-là, pour les requêtes déjà parties. */
@@ -110,7 +112,11 @@ export async function verifierSession(
     return { etat: "revoquee", motif: "reutilisation", session: s };
   }
 
-  if (maintenant > s.expire_le || maintenant - s.vu_le > DUREES.inactivite) {
+  // Un téléphone (Finday, application Android) garde son compte tant qu'il s'en sert :
+  // un an sans activité au lieu de 30 jours, et l'échéance glisse à chaque renouvellement
+  // (plus bas). L'utilisateur ne veut jamais d'un compte détaché sans déconnexion de sa part.
+  const inactivite = s.plateforme === "android" ? DUREES.inactiviteTelephone : DUREES.inactivite;
+  if (maintenant > s.expire_le || maintenant - s.vu_le > inactivite) {
     await revoquer(db, s, "expiration", maintenant);
     return { etat: "revoquee", motif: "expiration", session: s };
   }
@@ -124,10 +130,11 @@ export async function verifierSession(
     // celle-ci n'écrase rien et se contente de l'ancien, encore en grâce.
     const resultat = await db
       .prepare(
-        `UPDATE sessions SET jeton_hash = ?1, jeton_precedent_hash = ?2, rotation_le = ?3, vu_le = ?3
+        `UPDATE sessions SET jeton_hash = ?1, jeton_precedent_hash = ?2, rotation_le = ?3, vu_le = ?3,
+           expire_le = CASE WHEN plateforme = 'android' THEN ?5 ELSE expire_le END
          WHERE id = ?4 AND jeton_hash = ?2`,
       )
-      .bind(await empreinte(nouveau), hash, maintenant, s.id)
+      .bind(await empreinte(nouveau), hash, maintenant, s.id, maintenant + DUREES.maximale)
       .run();
     if (resultat.meta.changes === 1) {
       return { etat: "valide", session: { ...s, vu_le: maintenant, rotation_le: maintenant }, nouveauJeton: nouveau };
