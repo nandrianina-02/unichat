@@ -973,7 +973,9 @@ export class Messagerie {
     const envoyer = async (comptes?: string[]): Promise<boolean> => {
       // Action réservée à un membre : lui seul (et mes autres appareils) la reçoit.
       const destination = await this.destination(conversation, comptes ?? (pour && estGroupe(conversation) ? [pour] : undefined));
-      const enveloppe = await this.chiffreur.chiffrer({ ...destination, ...(pour && destination.groupe ? { pour } : {}) }, id, "action", contenu);
+      const chiffree = await this.chiffreur.chiffrer({ ...destination, ...(pour && destination.groupe ? { pour } : {}) }, id, "action", contenu);
+      // Une réaction posée réveille Finday chez l'auteur du message (indice en clair, contenu chiffré).
+      const enveloppe = contenu.action === "reaction" && contenu.code ? { ...chiffree, reveil: true as const } : chiffree;
       this.envoisChiffres.set(id, {
         tentatives: this.envoisChiffres.get(id)?.tentatives ?? 0,
         relancer: async (imposes) => {

@@ -195,6 +195,12 @@ export interface EnveloppeChiffree {
   genre: "message" | "action";
   /** Indice en clair : cette action est l'offre d'un appel entrant (docs/FINDAY.md §12, lot 2). */
   urgence?: "appel";
+  /**
+   * Indice en clair : cette action mérite de réveiller Finday, application
+   * fermée (une réaction à un message). Le serveur ne sait rien de plus :
+   * Finday se synchronise et décide seul s'il y a de quoi notifier.
+   */
+  reveil?: true;
   /** Contenu scellé (AES-256-GCM), en base64. */
   corps: string;
   /** Numéro d'appareil → clé du contenu, chiffrée pour lui (message Signal, base64). */
@@ -278,6 +284,9 @@ export const FIN_DU_CLAIR = Date.UTC(2026, 10, 3, 0, 0);
 /** Appels sonnants par compte et par heure : l'indice `urgence` réveille un téléphone, il ne doit pas servir à harceler. */
 export const APPELS_PAR_HEURE = 30;
 
+/** Réveils discrets (indice `reveil`) par compte et par heure ; au-delà, l'action part sans réveiller. */
+export const REVEILS_PAR_HEURE = 120;
+
 /** Trames en clair retirées : un appareil resté sur une ancienne version est invité à recharger. */
 export const TRAMES_RETIREES: readonly string[] = ["envoyer", "reagir", "supprimer", "modifier", "epingler", "ephemere", "voter", "ouvert"];
 
@@ -309,11 +318,14 @@ export const schemaClient = z.discriminatedUnion("t", [
        * Le contenu reste chiffré ; seules les actions peuvent le porter.
        */
       urgence: z.literal("appel").optional(),
+      /** Réveil discret de Finday (réaction) : seulement sur une action, sans urgence. */
+      reveil: z.literal(true).optional(),
       corps: base64(120_000),
       cles: z.record(uuid, z.record(z.string().regex(/^[1-9][0-9]{0,8}$/), base64(4000))),
     })
     .refine((m) => Boolean(m.a) !== Boolean(m.groupe), "Destinataire manquant.")
     .refine((m) => !m.urgence || m.genre === "action", "L'indice d'urgence n'est accepté que sur une action.")
+    .refine((m) => !m.reveil || (m.genre === "action" && !m.urgence), "L'indice de réveil n'est accepté que sur une action ordinaire.")
     .refine((m) => !m.pour || (m.groupe && m.genre === "action"), "Destinataire invalide.")
     .refine((m) => !m.mentions || (m.groupe && m.genre === "message"), "Mentions hors d'un groupe.")
     .refine((m) => Object.keys(m.cles).length <= COMPTES_PAR_ENVELOPPE, "Trop de destinataires.")

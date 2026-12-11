@@ -136,6 +136,44 @@ describe("appel entrant : indice d'urgence", () => {
   });
 });
 
+describe("réveil discret (réaction)", () => {
+  it("action marquée : réveil Finday de type action, sans expéditeur", async () => {
+    const { ana, bob, wsAna } = await duo("jeton-bob-appareil-un-0123456789");
+    const trame = { ...(await trameChiffree(ana.appareil, ana.id, { a: bob.id, comptes: [bob.id], genre: "action" })), reveil: true as const };
+    wsAna.envoyer(trame);
+    expect((await wsAna.attendre(estAccepte)).id).toBe(trame.id);
+    const envois = await attendreEnvois(1);
+    expect(envois).toHaveLength(1);
+    expect(envois[0]).toMatchObject({ jeton: "jeton-bob-appareil-un-0123456789", priorite: "HIGH" });
+    expect(Object.keys(envois[0]!.data).sort()).toEqual(["conversation", "type"]);
+    expect(envois[0]!.data.type).toBe("action");
+  });
+
+  it("l'enveloppe remise au destinataire porte l'indice", async () => {
+    const { ana, bob, wsAna } = await duo();
+    const wsBob = await ouvrir(bob.appareil);
+    const trame = { ...(await trameChiffree(ana.appareil, ana.id, { a: bob.id, comptes: [bob.id], genre: "action" })), reveil: true as const };
+    wsAna.envoyer(trame);
+    const entree = await wsBob.attendre(
+      (m): m is Extract<MessageServeur, { t: "entree" }> => m.t === "entree" && m.entree.type === "chiffre" && m.entree.enveloppe.genre === "action",
+    );
+    expect(entree.entree.type === "chiffre" && entree.entree.enveloppe.reveil).toBe(true);
+  });
+
+  it("refusé sur un message et avec l'indice d'urgence", async () => {
+    const { ana, bob, wsAna } = await duo("jeton-bob-appareil-un-0123456789");
+    const surMessage = { ...(await trameChiffree(ana.appareil, ana.id, { a: bob.id, comptes: [bob.id] })), reveil: true as const };
+    wsAna.envoyer(surMessage);
+    expect((await wsAna.attendre(estRefus)).id).toBe(surMessage.id);
+    const avecUrgence = {
+      ...(await trameChiffree(ana.appareil, ana.id, { a: bob.id, comptes: [bob.id], genre: "action", urgence: "appel" })),
+      reveil: true as const,
+    };
+    wsAna.envoyer(avecUrgence);
+    expect((await wsAna.attendre(estRefus)).id).toBe(avecUrgence.id);
+  });
+});
+
 describe("rafales d'envois", () => {
   it("la signalisation d'un appel (40 actions en rafale) n'est pas coupée", async () => {
     const { ana, bob, wsAna } = await duo();

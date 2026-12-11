@@ -9,6 +9,7 @@ import {
   estGroupe,
   idGroupe,
   APPELS_PAR_HEURE,
+  REVEILS_PAR_HEURE,
   TRAMES_RETIREES,
   schemaClient,
   type ContenuNotification,
@@ -422,6 +423,11 @@ export class Boite extends DurableObject<Bindings> {
       }
     }
 
+    // Réveil discret (réaction) : borné par compte. Au-delà, l'action est remise
+    // sans réveiller personne ; elle n'est jamais refusée pour autant.
+    const reveil =
+      m.reveil === true && destinataires.length > 0 && (await autoriser(this.env.DB, `reveil:${moi}`, REVEILS_PAR_HEURE, HEURE, maintenant)).ok;
+
     // Chaque boîte ne reçoit que les clés de ses propres appareils.
     const enveloppe = (pour: string): EnveloppeChiffree => ({
       id: m.id,
@@ -432,6 +438,7 @@ export class Boite extends DurableObject<Bindings> {
       ...(mentions?.length ? { mentions } : {}),
       genre: m.genre,
       ...(m.urgence ? { urgence: m.urgence } : {}),
+      ...(reveil ? { reveil: true as const } : {}),
       corps: m.corps,
       cles: m.cles[pour] ?? {},
       le: maintenant,
@@ -525,6 +532,22 @@ export class Boite extends DurableObject<Bindings> {
     if (entree.type === "chiffre" && entree.enveloppe.genre === "action" && entree.enveloppe.urgence === "appel" && entree.enveloppe.de !== proprietaire) {
       this.ctx.waitUntil(this.reveillerFinday(proprietaire, entree.enveloppe.conversation, Date.now(), "appel").catch(echec));
     }
+    // Action marquée pour réveiller (réaction) : Finday se synchronise sans rien annoncer,
+    // puis notifie s'il trouve une réaction à l'un de mes messages. Pas de Web Push : le web
+    // ne montre pas les réactions en notification.
+    if (entree.type === "chiffre" && entree.enveloppe.genre === "action" && entree.enveloppe.reveil && entree.enveloppe.de !== proprietaire) {
+      this.ctx.waitUntil(this.reveillerDiscret(proprietaire, entree.enveloppe.conversation).catch(echec));
+    }
+  }
+
+  /** Réveil discret de Finday, sauf discussion en sourdine. */
+  private async reveillerDiscret(moi: string, conversation: string): Promise<void> {
+    const maintenant = Date.now();
+    const sourdine = this.sql
+      .exec<{ valeur: string }>("SELECT valeur FROM etat WHERE cle = ?", `muet:${conversation}`)
+      .toArray()[0];
+    if (sourdine && Number(sourdine.valeur) > maintenant) return;
+    await this.reveillerFinday(moi, conversation, maintenant, "action");
   }
 
   /**
@@ -583,7 +606,7 @@ export class Boite extends DurableObject<Bindings> {
    * Réveil des appareils Finday de ce compte (sessions valables). Rien n'est
    * envoyé tant que le secret FCM_COMPTE_SERVICE n'est pas posé.
    */
-  private async reveillerFinday(moi: string, conversation: string, maintenant: number, urgence?: "appel", de?: string): Promise<void> {
+  private async reveillerFinday(moi: string, conversation: string, maintenant: number, urgence?: "appel" | "action", de?: string): Promise<void> {
     const compte = lireCompteService(this.env.FCM_COMPTE_SERVICE);
     if (!compte) return;
     const { results: jetons } = await this.env.DB.prepare(
@@ -596,11 +619,15 @@ export class Boite extends DurableObject<Bindings> {
       jetons.map(async ({ jeton }) => {
         // Appel : données sans identifiant de discussion (Finday se synchronise et lit
         // l'offre), et durée de vie de 60 s, au-delà de laquelle l'offre serait périmée.
-        const { jetonMort, erreur } = urgence
-          ? await envoyerFcm(compte, jeton, { type: "appel" }, (e, i) => fetch(e, i), maintenant, DUREE_VIE_APPEL_SECONDES)
-          : // « de » : identifiant opaque de l'expéditeur, sans nom ni texte. Finday y lit le nom dans son
-            // propre annuaire et affiche la notification sans attendre la synchronisation.
-            await envoyerFcm(compte, jeton, { type: "message", conversation, ...(de ? { de } : {}) }, (e, i) => fetch(e, i), maintenant);
+        const { jetonMort, erreur } =
+          urgence === "appel"
+            ? await envoyerFcm(compte, jeton, { type: "appel" }, (e, i) => fetch(e, i), maintenant, DUREE_VIE_APPEL_SECONDES)
+            : urgence === "action"
+              ? // Réaction : rien à annoncer d'avance, Finday lit l'action en se synchronisant.
+                await envoyerFcm(compte, jeton, { type: "action", conversation }, (e, i) => fetch(e, i), maintenant)
+              : // « de » : identifiant opaque de l'expéditeur, sans nom ni texte. Finday y lit le nom dans son
+                // propre annuaire et affiche la notification sans attendre la synchronisation.
+                await envoyerFcm(compte, jeton, { type: "message", conversation, ...(de ? { de } : {}) }, (e, i) => fetch(e, i), maintenant);
         if (erreur) console.warn("réveil Finday refusé par Google", erreur);
         if (jetonMort) await this.env.DB.prepare("DELETE FROM jetons_fcm WHERE jeton = ?1").bind(jeton).run();
       }),
