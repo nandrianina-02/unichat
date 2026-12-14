@@ -1,4 +1,4 @@
-import type { Decision, SignalementAdmin } from "@unichat/shared";
+import { LIBELLES_MOTIF, type Decision, type SignalementAdmin } from "@unichat/shared";
 import clsx from "clsx";
 import { Ban, Check, Flag, Paperclip, UserRound, UsersRound } from "lucide-react";
 import { useState } from "react";
@@ -153,7 +153,11 @@ export function CarteSignalement({
       </header>
 
       <div className="px-4 py-3">
-        <p className="text-[12.5px] text-texte-2">
+        <p className="text-[14px] text-texte">
+          <span className="font-medium">{s.motif ? LIBELLES_MOTIF[s.motif] : "Motif non précisé"}</span>
+          {s.details && <span className="whitespace-pre-wrap break-words text-texte-2"> : {s.details}</span>}
+        </p>
+        <p className="mt-1 text-[12.5px] text-texte-2">
           Signalé par {s.auteur ? `${s.auteur.nom}${s.auteur.pseudo ? ` (@${s.auteur.pseudo})` : ""}` : "un compte supprimé depuis"}
           {s.messages.length === 0 && ", sans message joint"}
         </p>

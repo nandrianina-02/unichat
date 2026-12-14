@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { MotifSignalement } from "./moderation";
 import type { Plateforme } from "./types";
 
 /**
@@ -92,6 +93,9 @@ export interface SignalementAdmin {
   auteur: { id: string; nom: string; pseudo: string | null } | null;
   cible: { id: string; nom: string; pseudo?: string | null; suspenduLe?: number | null; admin?: boolean; membres?: number; existe: boolean };
   messages: MessageSignale[];
+  /** Null pour les signalements faits avant l'ajout du motif. */
+  motif: MotifSignalement | null;
+  details: string | null;
   /** Noms des auteurs des messages joints (groupe : plusieurs membres). */
   auteurs: Record<string, string>;
   /** Signalements ouverts sur la même cible, celui-ci compris. */

@@ -599,3 +599,75 @@ voix Opus, chiffrés de bout en bout par DTLS-SRTP.
 Lot 2 : sonnerie application fermée (FCM haute priorité, durée de vie courte,
 notification d'appel plein écran, Core-Telecom). Lot 3 : consolidation (changement
 de réseau, Bluetooth et haut-parleur, journal d'appels, appels manqués, occupé).
+
+## 13. Bloquer et signaler un compte
+
+Les routes existaient pour le web (migration `0004_moderation.sql`) ; Finday
+s'en sert telles quelles. Le motif d'un signalement est ajouté par
+`0019_signalements_motif.sql`.
+
+### Effets d'un blocage (filtrés par le serveur)
+
+La personne bloquée n'est jamais avertie : rien dans les réponses ne distingue
+un blocage d'un compte silencieux ou introuvable.
+
+| Point | Effet |
+|---|---|
+| Message direct chiffré (`t: "chiffre"`, genre `message`) | Accepté (`accepte`, `destinataires: 1`), jamais remis : ni boîte, ni temps réel, ni Web Push, ni réveil Firebase (la remise est ce qui les déclenche). |
+| Action (réaction, suppression, modification, signalisation d'appel `urgence: "appel"`) | Ni remise ni réveil, dans un sens comme dans l'autre. |
+| Moi vers la personne bloquée | Refusé (`refuse` : « Vous avez bloqué ce contact. Débloquez-le pour lui écrire. »). |
+| Accusés de lecture, « en train d'écrire », présence | Coupés dans les deux sens. |
+| Profil (`GET /api/personnes/:id`, photo) | Vu comme réglé sur « Personne » : ni photo ni infos. |
+| Recherche exacte (pseudo, e-mail, numéro) | Je n'apparais plus : même réponse qu'un compte inexistant. |
+| Découverte des contacts (`POST /api/decouverte`) | Je n'apparais plus, et la personne bloquée ne m'apparaît plus. |
+| Ajout à un groupe (création, ajout de membres) | Refusé : « X ne peut pas être ajouté à ce groupe. » |
+| Groupes déjà en commun | **Inchangés** : les messages de groupe restent visibles des deux côtés, comme dans WhatsApp. |
+
+Le Durable Object de chaque boîte garde la relation en cache dix secondes ; un
+blocage ou un déblocage vide ce cache dans les deux boîtes et vaut tout de suite.
+
+### Routes (session obligatoire ; Origin vérifiée pour le cookie du web)
+
+| Route | Rôle |
+|---|---|
+| `GET /api/blocages` | `{ bloques: CarteProfil[] }`, les plus récents d'abord. |
+| `POST /api/blocages` `{ id }` | Bloque (201, carte avec `bloque: true`). Idempotent. 400 pour soi-même, 404 si le compte n'existe pas. 60 par heure. Mes autres appareils reçoivent une entrée `blocage` dans leur journal. |
+| `DELETE /api/blocages/:id` | Débloque (200, carte avec `bloque: false`). Idempotent. |
+| `POST /api/signalements` | Signalement d'une personne ou d'un groupe, 20 par jour et par compte (429 au-delà). Réponse 201 `{ ok: true }`. |
+
+Corps d'un signalement (`schemaSignalement`, strict) :
+
+```json
+{
+  "type": "personne",
+  "cible": "<uuid>",
+  "motif": "spam | harcelement | inapproprie | usurpation | autre",
+  "details": "facultatif, 500 caractères au plus",
+  "messages": [{ "id": "<uuid>", "de": "<uuid de la cible>", "texte": "...", "le": 1700000000000 }],
+  "bloquer": true
+}
+```
+
+- `messages` : 5 au plus, joints par l'application avec le consentement de
+  la personne qui signale (le serveur ne garde aucun message). Pour une
+  personne, uniquement des messages **reçus d'elle** (`de` = `cible`), sinon 400.
+  Liste vide si la personne choisit de ne rien joindre.
+- `motif` est facultatif pour les versions antérieures ; les applications à
+  jour l'envoient toujours. `details` vide est rangé comme absent.
+- `bloquer: true` bloque dans la foulée (personne seulement).
+- Les signalements sont effacés après six mois (`lib/nettoyage.ts`).
+
+### Administration
+
+Espace d'administration web, onglet Signalements (`GET /api/admin/signalements`,
+`POST /api/admin/signalements/:id/decision`) : motif, détails, messages joints,
+puis « Classer sans suite », « Suspendre le compte » ou « Fermer le groupe ».
+Une décision traite d'un coup les autres signalements ouverts sur la même cible.
+
+### Finday
+
+Menu de la discussion et menu de l'historique des appels Internet d'un compte :
+Bloquer / Débloquer, Signaler (motif, détails, case « joindre les 5 derniers
+messages reçus », case « bloquer aussi »). Réglages de la messagerie Internet :
+« Comptes bloqués », avec Débloquer. Une discussion avec un compte bloqué
+affiche un bandeau et n'offre plus la saisie par Internet.

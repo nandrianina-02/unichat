@@ -1,4 +1,13 @@
-import { MUET_TOUJOURS, autreParticipant, estGroupe, idGroupe } from "@unichat/shared";
+import {
+  LIBELLES_MOTIF,
+  LIMITE_DETAILS_SIGNALEMENT,
+  MOTIFS_SIGNALEMENT,
+  MUET_TOUJOURS,
+  autreParticipant,
+  estGroupe,
+  idGroupe,
+  type MotifSignalement,
+} from "@unichat/shared";
 import clsx from "clsx";
 import {
   Archive,
@@ -52,6 +61,8 @@ export function useActionsDiscussion(
   const [enCours, setEnCours] = useState(false);
   const [coche, setCoche] = useState(true);
   const [duree, setDuree] = useState<number | null>(8 * HEURE);
+  const [motif, setMotif] = useState<MotifSignalement>("spam");
+  const [details, setDetails] = useState("");
 
   const groupe = estGroupe(conversation);
   const autre = groupe ? null : autreParticipant(conversation, messagerie.moi);
@@ -69,6 +80,8 @@ export function useActionsDiscussion(
 
   function ouvrir(a: Action) {
     setCoche(true);
+    setMotif("spam");
+    setDetails("");
     setAction(a);
   }
 
@@ -181,7 +194,7 @@ export function useActionsDiscussion(
         enCours={enCours}
         onConfirmer={() =>
           void executer(async () => {
-            await messagerie.signaler(conversation, { bloquer: !groupe && coche });
+            await messagerie.signaler(conversation, { bloquer: !groupe && coche, motif, details: details.trim() });
             if (groupe && coche && membre) {
               await api.retirerMembre(idGroupe(conversation), messagerie.moi);
               await messagerie.chargerGroupe(idGroupe(conversation), true);
@@ -191,6 +204,32 @@ export function useActionsDiscussion(
         }
         onFermer={fermer}
       >
+        <div role="radiogroup" aria-label="Motif du signalement" className="mb-3 flex flex-col">
+          {MOTIFS_SIGNALEMENT.map((m) => (
+            <label key={m} className="flex cursor-pointer items-center gap-4 py-1.5 text-[15px] text-texte">
+              <input type="radio" name="motif" checked={motif === m} onChange={() => setMotif(m)} className="sr-only" />
+              <span
+                aria-hidden="true"
+                className={clsx(
+                  "flex size-5 items-center justify-center rounded-full border-2 transition-colors",
+                  motif === m ? "border-primaire" : "border-texte-3",
+                )}
+              >
+                {motif === m && <span className="animate-fade size-2.5 rounded-full bg-primaire" />}
+              </span>
+              {LIBELLES_MOTIF[m]}
+            </label>
+          ))}
+        </div>
+        <textarea
+          value={details}
+          onChange={(e) => setDetails(e.target.value)}
+          maxLength={LIMITE_DETAILS_SIGNALEMENT}
+          rows={2}
+          placeholder={motif === "autre" ? "Précisez en quelques mots" : "Détails (facultatif)"}
+          aria-label="Détails du signalement"
+          className="mb-3 w-full resize-none rounded-lg bg-champ px-3 py-2.5 text-[14px] text-texte outline-none focus:ring-2 focus:ring-primaire"
+        />
         <p>
           Les 5 derniers messages {groupe ? "des autres membres de ce groupe" : "de cette personne"} dans cette discussion
           seront transmis à UniChat pour examen. {groupe ? "Les membres" : "Elle"} n'en {groupe ? "seront" : "sera"} pas

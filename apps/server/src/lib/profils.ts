@@ -126,7 +126,10 @@ export async function rechercher(
     telephone: "u.id = (SELECT utilisateur_id FROM telephones_comptes WHERE numero = ?2) AND u.trouvable_telephone = 1",
     pseudo: "u.pseudo = ?2",
   };
-  const condition = `${conditions[critere.type]} AND u.suspendu_le IS NULL`;
+  // Qui m'a bloqué ne se trouve plus par la recherche, comme dans la découverte
+  // des contacts : la réponse est celle d'un compte inexistant.
+  const condition = `${conditions[critere.type]} AND u.suspendu_le IS NULL
+    AND NOT EXISTS (SELECT 1 FROM blocages b WHERE b.bloqueur_id = u.id AND b.bloque_id = ?1)`;
   const l = await db
     .prepare(`SELECT ${SELECTION_CARTE} FROM utilisateurs u WHERE ${condition} AND u.pseudo IS NOT NULL LIMIT 1`)
     .bind(lecteurId, critere.valeur)

@@ -65,8 +65,8 @@ signalements.post("/", async (c) => {
 
   const requetes = [
     c.env.DB.prepare(
-      "INSERT INTO signalements (id, auteur_id, type, cible_id, messages, cree_le) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-    ).bind(crypto.randomUUID(), moi, s.type, s.cible, JSON.stringify(s.messages), maintenant),
+      "INSERT INTO signalements (id, auteur_id, type, cible_id, messages, cree_le, motif, details) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+    ).bind(crypto.randomUUID(), moi, s.type, s.cible, JSON.stringify(s.messages), maintenant, s.motif ?? null, s.details || null),
   ];
   const bloquer = s.type === "personne" && s.bloquer;
   if (bloquer) {

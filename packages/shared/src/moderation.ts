@@ -6,6 +6,21 @@ export const MESSAGES_SIGNALES = 5;
 
 export const schemaBlocage = z.object({ id: z.string().uuid("Identifiant invalide.") }).strict();
 
+/** Motifs d'un signalement, dans l'ordre où les applications les proposent. */
+export const MOTIFS_SIGNALEMENT = ["spam", "harcelement", "inapproprie", "usurpation", "autre"] as const;
+export type MotifSignalement = (typeof MOTIFS_SIGNALEMENT)[number];
+
+export const LIBELLES_MOTIF: Record<MotifSignalement, string> = {
+  spam: "Spam ou arnaque",
+  harcelement: "Harcèlement",
+  inapproprie: "Contenu inapproprié",
+  usurpation: "Usurpation d'identité",
+  autre: "Autre",
+};
+
+/** Détails libres d'un signalement : quelques phrases, pas un dossier. */
+export const LIMITE_DETAILS_SIGNALEMENT = 500;
+
 /**
  * Signalement d'une personne ou d'un groupe. Le serveur ne garde pas les
  * messages : c'est l'application qui joint les derniers reçus, et seulement
@@ -30,6 +45,12 @@ export const schemaSignalement = z
       .max(MESSAGES_SIGNALES),
     /** Bloquer la personne dans la foulée (signalement d'une personne seulement). */
     bloquer: z.boolean().default(false),
+    /**
+     * Facultatif pour les versions des applications antérieures au motif ;
+     * les applications à jour l'envoient toujours.
+     */
+    motif: z.enum(MOTIFS_SIGNALEMENT).optional(),
+    details: z.string().trim().max(LIMITE_DETAILS_SIGNALEMENT, `${LIMITE_DETAILS_SIGNALEMENT} caractères au plus.`).optional(),
   })
   .strict();
 export type Signalement = z.input<typeof schemaSignalement>;

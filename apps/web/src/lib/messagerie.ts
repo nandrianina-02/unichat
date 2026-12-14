@@ -19,6 +19,7 @@ import {
   type Groupe,
   type MessageClient,
   type MessageServeur,
+  type MotifSignalement,
   type ApercuLien,
   type Position,
   type Preference,
@@ -1360,7 +1361,7 @@ export class Messagerie {
    * Signalement : on joint les cinq derniers messages reçus de la personne
    * (ou des autres membres du groupe), jamais les siens.
    */
-  async signaler(conversation: string, options: { bloquer: boolean }): Promise<void> {
+  async signaler(conversation: string, options: { bloquer: boolean; motif: MotifSignalement; details?: string }): Promise<void> {
     const groupe = estGroupe(conversation);
     const cible = groupe ? idGroupe(conversation) : autreParticipant(conversation, this.moi);
     const recus = (await this.messages(conversation))
@@ -1373,7 +1374,14 @@ export class Messagerie {
         le: m.le,
         ...(m.media ? { media: { type: m.media.type, nom: m.media.nom.slice(0, 180) } } : {}),
       }));
-    await api.signaler({ type: groupe ? "groupe" : "personne", cible, messages: recus, bloquer: !groupe && options.bloquer });
+    await api.signaler({
+      type: groupe ? "groupe" : "personne",
+      cible,
+      messages: recus,
+      bloquer: !groupe && options.bloquer,
+      motif: options.motif,
+      ...(options.details ? { details: options.details } : {}),
+    });
     if (!groupe && options.bloquer) {
       const connue = this.etat.personnes[cible];
       if (connue) this.retenirPersonne({ ...connue, bloque: true });

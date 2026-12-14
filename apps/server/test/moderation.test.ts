@@ -14,7 +14,7 @@ async function personne(t: Contexte, prefixe: string) {
     json: { pseudo: `${prefixe}_${crypto.randomUUID().slice(0, 8)}` },
   })).json()) as Moi;
   await inscrireCles(appareil);
-  return { appareil, id: moi.id };
+  return { appareil, id: moi.id, pseudo: moi.pseudo! };
 }
 
 async function ouvrir(appareil: Appareil) {
@@ -99,6 +99,37 @@ describe("blocage", () => {
     expect(r.status).toBe(403);
   });
 
+  it("cache à la personne bloquée la recherche par pseudo, sans le lui dire", async () => {
+    const t = await preparer();
+    const ana = await personne(t, "ana");
+    const bob = await personne(t, "bob");
+    const chercher = async () =>
+      ((await (await bob.appareil.appel(`/api/recherche?q=@${ana.pseudo}`)).json()) as { resultats: CarteProfil[] }).resultats;
+    expect((await chercher()).map((c) => c.id)).toEqual([ana.id]);
+    await ana.appareil.appel("/api/blocages", { method: "POST", json: { id: bob.id } });
+    // Même réponse qu'un pseudo inexistant.
+    expect(await chercher()).toEqual([]);
+    // Ana, elle, retrouve toujours Bob (pour le débloquer, par exemple).
+    const parAna = (await (await ana.appareil.appel(`/api/recherche?q=@${bob.pseudo}`)).json()) as { resultats: CarteProfil[] };
+    expect(parAna.resultats[0]).toMatchObject({ id: bob.id, bloque: true });
+    await ana.appareil.appel(`/api/blocages/${bob.id}`, { method: "DELETE" });
+    expect((await chercher()).map((c) => c.id)).toEqual([ana.id]);
+  });
+
+  it("ne fait pas sonner un appel de la personne bloquée, et l'appelant n'en sait rien", async () => {
+    const t = await preparer();
+    const ana = await personne(t, "ana");
+    const bob = await personne(t, "bob");
+    const wsAna = await ouvrir(ana.appareil);
+    const wsBob = await ouvrir(bob.appareil);
+    await ana.appareil.appel("/api/blocages", { method: "POST", json: { id: bob.id } });
+    const offre = await trameChiffree(bob.appareil, bob.id, { a: ana.id, comptes: [ana.id], genre: "action", urgence: "appel" });
+    wsBob.envoyer(offre);
+    const accepte = await wsBob.attendre((m): m is Extract<MessageServeur, { t: "accepte" }> => m.t === "accepte" && m.id === offre.id);
+    expect(accepte.destinataires).toBe(1);
+    expect(await absent(wsAna, offre.id)).toBe(true);
+  });
+
   it("refuse de se bloquer soi-même", async () => {
     const t = await preparer();
     const ana = await personne(t, "ana");
@@ -133,6 +164,28 @@ describe("signalement", () => {
     expect((JSON.parse(ligne!.messages) as Entree[]).length).toBe(1);
     const liste = (await (await ana.appareil.appel("/api/blocages")).json()) as { bloques: CarteProfil[] };
     expect(liste.bloques.map((c) => c.id)).toEqual([bob.id]);
+  });
+
+  it("garde le motif et les détails, et refuse un motif inconnu ou des détails trop longs", async () => {
+    const t = await preparer();
+    const ana = await personne(t, "ana");
+    const bob = await personne(t, "bob");
+    const signaler = (corps: Record<string, unknown>) =>
+      ana.appareil.appel("/api/signalements", { method: "POST", json: { type: "personne", cible: bob.id, messages: [], ...corps } });
+
+    expect((await signaler({ motif: "insulte" })).status).toBe(400);
+    expect((await signaler({ motif: "autre", details: "x".repeat(501) })).status).toBe(400);
+    expect((await signaler({ motif: "usurpation", details: "  Se fait passer pour ma soeur.  " })).status).toBe(201);
+    // Une application antérieure au motif peut encore signaler.
+    expect((await signaler({})).status).toBe(201);
+
+    const { results } = await env.DB.prepare("SELECT motif, details FROM signalements WHERE auteur_id = ?1 ORDER BY cree_le, motif IS NULL")
+      .bind(ana.id)
+      .all<{ motif: string | null; details: string | null }>();
+    expect(results).toEqual([
+      { motif: "usurpation", details: "Se fait passer pour ma soeur." },
+      { motif: null, details: null },
+    ]);
   });
 
   it("refuse plus de cinq messages", async () => {

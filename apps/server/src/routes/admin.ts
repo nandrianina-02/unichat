@@ -10,6 +10,7 @@ import {
   type Decision,
   type FicheAdmin,
   type MessageSignale,
+  type MotifSignalement,
   type SignalementAdmin,
   type TableauAdmin,
   type UtilisateurAdmin,
@@ -301,6 +302,8 @@ interface LigneSignalement {
   cible_suspendu: number | null;
   cible_membres: number;
   messages: string;
+  motif: MotifSignalement | null;
+  details: string | null;
   cree_le: number;
   traite_le: number | null;
   decision: Decision | null;
@@ -312,7 +315,7 @@ async function signalementsOu(c: Context<AppEnv>, ou: string, valeurs: unknown[]
   const db = c.env.DB;
   const { results } = await db
     .prepare(
-      `SELECT s.id, s.type, s.auteur_id, s.cible_id, s.messages, s.cree_le, s.traite_le, s.decision,
+      `SELECT s.id, s.type, s.auteur_id, s.cible_id, s.messages, s.motif, s.details, s.cree_le, s.traite_le, s.decision,
          a.nom AS auteur_nom, a.pseudo AS auteur_pseudo,
          CASE s.type WHEN 'personne' THEN (SELECT nom FROM utilisateurs WHERE id = s.cible_id)
                      ELSE (SELECT nom FROM groupes WHERE id = s.cible_id) END AS cible_nom,
@@ -346,6 +349,8 @@ async function signalementsOu(c: Context<AppEnv>, ou: string, valeurs: unknown[]
           ? { id: l.cible_id, nom: l.cible_nom ?? "Compte supprimé", pseudo: l.cible_pseudo, suspenduLe: l.cible_suspendu, admin: estAdmin(c.env, l.cible_id), existe: l.cible_nom !== null }
           : { id: l.cible_id, nom: l.cible_nom ?? "Groupe fermé", membres: l.cible_membres, existe: l.cible_nom !== null },
       messages: joints,
+      motif: l.motif,
+      details: l.details,
       auteurs: Object.fromEntries(joints.map((m) => [m.de, auteurs[m.de] ?? "Compte supprimé"])),
       surLaCible: l.sur_la_cible,
       traiteLe: l.traite_le,

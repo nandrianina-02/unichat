@@ -55,12 +55,14 @@ describe("administration", () => {
   it("signalement suivi d'une suspension : plus de connexion, plus de recherche, journal tenu", async () => {
     const { t, admin, bob, carl } = await equipe();
     const message = { id: crypto.randomUUID(), de: carl.id, texte: "message abusif", le: Date.now() };
-    await signaler(bob, { type: "personne", cible: carl.id, messages: [message] });
+    await signaler(bob, { type: "personne", cible: carl.id, messages: [message], motif: "harcelement", details: "Depuis une semaine." });
     await signaler(bob, { type: "personne", cible: carl.id, messages: [] });
 
     const { signalements } = await json<{ signalements: SignalementAdmin[] }>(await admin.appareil.appel("/api/admin/signalements"));
     const premier = signalements.find((s) => s.messages.length === 1)!;
     expect(premier.messages[0]!.texte).toBe("message abusif");
+    expect(premier).toMatchObject({ motif: "harcelement", details: "Depuis une semaine." });
+    expect(signalements.find((s) => s.messages.length === 0)).toMatchObject({ motif: null, details: null });
     expect(premier.auteurs[carl.id]).toContain("carl");
     expect(premier.surLaCible).toBe(2);
 
