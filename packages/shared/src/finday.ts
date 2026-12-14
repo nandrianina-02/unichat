@@ -308,3 +308,65 @@ export interface VersionsFinday {
   /** Publications connues du serveur, la plus récente d'abord. */
   historique: PublicationFinday[];
 }
+
+// --- Coffre de restauration de la sauvegarde en ligne (docs/FINDAY.md §14) -------------
+
+/**
+ * Essais accordés pour le code à 6 chiffres. Le code seul ne résisterait pas à
+ * une recherche hors ligne (un million de possibilités) : c'est ce compteur,
+ * tenu par le serveur, qui le rend sûr. Au dernier échec, la clé est détruite.
+ */
+export const ESSAIS_COFFRE_FINDAY = 10;
+
+/**
+ * Code trop facile à deviner : six chiffres identiques, suite croissante ou
+ * décroissante (123456, 987654), motif répété (121212, 123123) ou paires
+ * (112233). Ce sont les premiers essayés par qui devine ; avec dix essais
+ * seulement, les écarter suffit à rendre le hasard efficace. La même règle
+ * est appliquée par Finday avant l'envoi (CodeCoffre.kt).
+ */
+export function codeCoffreFaible(code: string): boolean {
+  if (!/^\d{6}$/.test(code)) return true;
+  const c = [...code].map(Number);
+  const ecarts = c.slice(1).map((v, i) => v - c[i]!);
+  if (ecarts.every((e) => e === 0)) return true;
+  if (ecarts.every((e) => e === 1) || ecarts.every((e) => e === -1)) return true;
+  if (code.slice(0, 2).repeat(3) === code || code.slice(0, 3).repeat(2) === code) return true;
+  if (c[0] === c[1] && c[2] === c[3] && c[4] === c[5]) return true;
+  return false;
+}
+
+const schemaCodeCoffre = z.string().regex(/^\d{6}$/, "Le code doit compter 6 chiffres.");
+
+/** Clé de 32 octets en base64 « URL » sans remplissage : 43 caractères. */
+export const schemaCleCoffreFinday = z.string().regex(/^[A-Za-z0-9_-]{43}$/, "Clé de restauration invalide.");
+
+export const schemaDepotCoffreFinday = z
+  .object({
+    cle: schemaCleCoffreFinday,
+    code: schemaCodeCoffre.refine((code) => !codeCoffreFaible(code), "Code trop facile à deviner : évitez les suites et les répétitions."),
+  })
+  .strict();
+export type DepotCoffreFinday = z.infer<typeof schemaDepotCoffreFinday>;
+
+/** À l'ouverture, un code « faible » est un essai comme un autre : seul le format est vérifié. */
+export const schemaOuvertureCoffreFinday = z.object({ code: schemaCodeCoffre }).strict();
+
+export interface EtatCoffreFinday {
+  existe: boolean;
+  /** Dix mauvais codes : la clé a été effacée, la sauvegarde ne peut plus être ouverte par code. */
+  detruit: boolean;
+  essaisRestants: number;
+}
+
+export interface OuvertureCoffreFinday {
+  /** La clé de la sauvegarde, en base64 « URL ». */
+  cle: string;
+}
+
+/** Corps de la réponse 403 `code_incorrect`. */
+export interface RefusCoffreFinday {
+  erreur: "code_incorrect";
+  message: string;
+  essaisRestants: number;
+}

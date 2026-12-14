@@ -4,12 +4,17 @@ import {
   schemaBlocFinday,
   schemaCommandeFinday,
   schemaDepotBlocFinday,
+  schemaDepotCoffreFinday,
+  schemaOuvertureCoffreFinday,
   schemaResultatCommandeFinday,
   schemaTypeSyncFinday,
+  type OuvertureCoffreFinday,
+  type RefusCoffreFinday,
   type ReponseAnnoncesFinday,
   type TypeSyncFinday,
 } from "@unichat/shared";
 import { z } from "zod";
+import { clesServeur, deposerCoffre, etatCoffre, ouvrirCoffre, supprimerCoffre } from "../lib/coffre-finday";
 import { refus } from "../lib/erreurs";
 import {
   annoncesPour,
@@ -127,5 +132,49 @@ finday.post("/commandes/:id", async (c) => {
   if (!id.success) throw refus.introuvable("Commande inconnue.");
   const { etat } = await corpsJson(c, schemaResultatCommandeFinday);
   await enregistrerResultat(c.env.DB, c.get("session").utilisateur_id, id.data, etat, c.get("deps").maintenant());
+  return c.body(null, 204);
+});
+
+// --- Coffre de restauration de la sauvegarde en ligne (docs/FINDAY.md §14) ----------------
+
+finday.get("/coffre", async (c) => {
+  await clesServeur(c.env.COFFRE_RESTAURATION_CLE);
+  return c.json(await etatCoffre(c.env.DB, c.get("session").utilisateur_id));
+});
+
+finday.put("/coffre", async (c) => {
+  const cles = await clesServeur(c.env.COFFRE_RESTAURATION_CLE);
+  const { cle, code } = await corpsJson(c, schemaDepotCoffreFinday);
+  const utilisateurId = c.get("session").utilisateur_id;
+  // Remplacer la clé remet les essais à 10 : un plafond empêche d'en faire un moyen de tester des codes sans fin.
+  await limiter(c, `finday-coffre-depot:${utilisateurId}`, 10, 60 * MINUTE);
+  return c.json(await deposerCoffre(c.env.DB, cles, utilisateurId, cle, code, c.get("deps").maintenant()));
+});
+
+finday.post("/coffre/ouvrir", async (c) => {
+  const cles = await clesServeur(c.env.COFFRE_RESTAURATION_CLE);
+  const { code } = await corpsJson(c, schemaOuvertureCoffreFinday);
+  const utilisateurId = c.get("session").utilisateur_id;
+  // En plus des 10 essais : pas de rafale, une personne qui se trompe a le temps de retrouver son code.
+  await limiter(c, `finday-coffre-ouvrir:${utilisateurId}`, 5, 10 * MINUTE);
+  const r = await ouvrirCoffre(c.env.DB, cles, utilisateurId, code, c.get("deps").maintenant());
+  if (r.ok) {
+    const reponse: OuvertureCoffreFinday = { cle: r.cle };
+    return c.json(reponse);
+  }
+  const refusCode: RefusCoffreFinday = {
+    erreur: "code_incorrect",
+    message:
+      r.essaisRestants > 0
+        ? `Code incorrect. ${r.essaisRestants === 1 ? "Dernier essai" : `Encore ${r.essaisRestants} essais`} avant que la sauvegarde ne puisse plus être ouverte.`
+        : "Code incorrect. 10 essais dépassés : cette sauvegarde ne peut plus être ouverte avec un code.",
+    essaisRestants: r.essaisRestants,
+  };
+  return c.json(refusCode, 403);
+});
+
+// Sans le secret aussi : effacer ce que le serveur garde ne doit jamais dépendre de sa configuration.
+finday.delete("/coffre", async (c) => {
+  await supprimerCoffre(c.env.DB, c.get("session").utilisateur_id);
   return c.body(null, 204);
 });

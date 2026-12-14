@@ -14,6 +14,7 @@ declare global {
       FINDAY_PUBLICATION_CLE?: string;
       CLOUDFLARE_TURN_CLE_ID?: string;
       CLOUDFLARE_TURN_JETON?: string;
+      COFFRE_RESTAURATION_CLE?: string;
     }
   }
 }

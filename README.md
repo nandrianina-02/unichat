@@ -69,6 +69,10 @@ signe de vrais jetons.
    npx wrangler secret put KARAKS_STORAGE_CLE
    npx wrangler secret put VAPID_PRIVEE   # clé privée VAPID (JWK) pour les notifications
    npx wrangler secret put MESS_CLE       # clé d'API Mess (codes SMS du numéro de téléphone)
+   # Coffre de restauration de Finday : 32 octets aléatoires, générés et posés d'un trait,
+   # sans jamais s'afficher (docs/FINDAY.md §14). À ne poser qu'une fois : le changer rend
+   # illisibles les clés déjà déposées.
+   node -e "process.stdout.write(require('crypto').randomBytes(32).toString('base64'))" | npx wrangler secret put COFFRE_RESTAURATION_CLE
    ```
    Une clé VAPID se crée avec
    `node -e "crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign']).then(p=>crypto.subtle.exportKey('jwk',p.privateKey)).then(k=>console.log(JSON.stringify(k)))"`

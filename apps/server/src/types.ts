@@ -29,6 +29,12 @@ export interface Bindings {
   /** Cloudflare Realtime TURN : identifiant de la clé TURN et son jeton (secrets) ; sans eux, STUN seul (docs/FINDAY.md §12). */
   CLOUDFLARE_TURN_CLE_ID?: string;
   CLOUDFLARE_TURN_JETON?: string;
+  /**
+   * Coffre de restauration de Finday : 32 octets aléatoires en base64 (secret), qui chiffrent les clés
+   * de sauvegarde et signent les vérificateurs de code. Sans lui, les routes du coffre répondent 503
+   * (docs/FINDAY.md §14). Le changer rend illisibles toutes les clés déjà déposées.
+   */
+  COFFRE_RESTAURATION_CLE?: string;
 }
 
 /**

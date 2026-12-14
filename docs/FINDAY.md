@@ -671,3 +671,96 @@ Bloquer / Débloquer, Signaler (motif, détails, case « joindre les 5 derniers
 messages reçus », case « bloquer aussi »). Réglages de la messagerie Internet :
 « Comptes bloqués », avec Débloquer. Une discussion avec un compte bloqué
 affiche un bandeau et n'offre plus la saisie par Internet.
+
+## 14. Coffre de restauration de la sauvegarde en ligne
+
+La sauvegarde en ligne des discussions Internet de Finday est déposée sur le
+Google Drive de la personne (dossier privé `appDataFolder`), jamais sur
+UniChat. Jusqu'ici, elle était chiffrée par un code de 20 caractères : sans
+serveur pour limiter les essais, un code court aurait été trouvé hors ligne
+en quelques heures par qui obtient le fichier. Le coffre reprend le modèle
+des messageries à code PIN : le serveur garde la clé et compte les essais.
+
+### Principe
+
+1. À l'activation, Finday tire une clé aléatoire `K` de 32 octets et chiffre
+   la sauvegarde avec elle (AES-256-GCM, mode 3 de `BackupCodec`). `K` reste
+   sur le téléphone, chiffrée par le Keystore.
+2. La personne choisit un code à 6 chiffres. Finday envoie `K` et le code
+   (session du compte, TLS) : `PUT /api/finday/coffre`. Sans réponse du
+   serveur, la sauvegarde n'est pas activée : personne ne pourrait l'ouvrir.
+3. Finday range aussi `K` dans Google Block Store, copié avec la sauvegarde
+   Google (chiffrée de bout en bout par le verrouillage d'écran) et lors d'un
+   transfert d'appareil à appareil. Sur un nouveau téléphone, `K` est d'abord
+   cherchée là : si elle ouvre la sauvegarde, aucun code n'est demandé.
+4. Sinon, la personne tape son code : `POST /api/finday/coffre/ouvrir`. Au
+   bon code, le serveur rend `K` ; au dixième mauvais code, il l'efface.
+
+Le serveur ne voit jamais la sauvegarde ni un message : il garde une clé de
+restauration chiffrée et un vérificateur du code.
+
+### Base de données (migration `0020_finday_coffre.sql`)
+
+```sql
+CREATE TABLE finday_coffres (
+  utilisateur_id TEXT PRIMARY KEY REFERENCES utilisateurs (id) ON DELETE CASCADE,
+  cle_chiffree TEXT,            -- nonce (12) + AES-256-GCM(K), données associées "Finday-coffre:" + compte ; NULL une fois détruite
+  sel TEXT,                     -- 16 octets ; NULL une fois détruit
+  verificateur TEXT,            -- HMAC-SHA256(sel + "Finday-coffre-code:" + compte + ":" + code) ; NULL une fois détruit
+  essais_restants INTEGER NOT NULL,
+  cree_le INTEGER NOT NULL,
+  maj_le INTEGER NOT NULL
+);
+```
+
+La suppression du compte efface la ligne (cascade). Logique :
+`apps/server/src/lib/coffre-finday.ts` ; schémas : `packages/shared/src/finday.ts`.
+
+**Secret `COFFRE_RESTAURATION_CLE`** : 32 octets aléatoires en base64. HKDF
+en tire deux clés : `Finday-coffre-chiffrement-v1` (AES-GCM de `K`) et
+`Finday-coffre-verificateur-v1` (HMAC du code). Pourquoi un HMAC et non
+PBKDF2 : un million de codes se parcourent en quelques minutes quel que
+soit l'étirement, qui coûterait en revanche les 10 ms de calcul d'une
+requête ; la protection vient du secret, hors de la base, et du compteur.
+Comparaison par `crypto.subtle.verify` (temps constant). Le changer rend
+illisibles toutes les clés déposées (500 `coffre_illisible` au bon code) :
+les téléphones gardent `K` et Block Store aussi, mais un nouveau téléphone
+sans Block Store ne pourrait plus restaurer.
+
+Pose (à lancer par l'administrateur, le secret ne s'affiche jamais) :
+
+```bash
+cd apps/server
+node -e "process.stdout.write(require('crypto').randomBytes(32).toString('base64'))" | npx wrangler secret put COFFRE_RESTAURATION_CLE
+```
+
+### Routes (session obligatoire, sous `/api/finday`)
+
+| Méthode et chemin | Corps / réponse |
+|---|---|
+| `GET /coffre` | `{ existe, detruit, essaisRestants }` |
+| `PUT /coffre` | `{ cle, code }` → `{ existe: true, detruit: false, essaisRestants: 10 }`. Crée ou remplace (y compris un coffre détruit) ; sert au changement de code avec la même `cle`. 10 par heure |
+| `POST /coffre/ouvrir` | `{ code }` → `{ cle }` et essais remis à 10 ; mauvais code : 403 `{ erreur: "code_incorrect", message, essaisRestants }` ; détruit : 410 `coffre_detruit` ; absent : 404. 5 essais par 10 minutes (429 au-delà, sans coûter d'essai) |
+| `DELETE /coffre` | 204, même sans secret posé |
+
+`cle` : 32 octets en base64 « URL » sans remplissage (43 caractères).
+`code` : 6 chiffres. Au dépôt, les codes trop faciles sont refusés (400) :
+six chiffres identiques, suites (123456, 987654), motifs répétés (121212,
+123123), paires (112233) ; même règle dans Finday (`CodeCoffre.kt`).
+Sans secret valable, `GET`, `PUT` et `ouvrir` répondent 503
+`coffre_indisponible`.
+
+### Finday
+
+- Fichier Drive : propriété `protection` = `cle-v1` dans `appProperties` pour
+  le nouveau mode ; absente pour l'ancien code de 20 caractères, qui reste
+  restaurable par la saisie de ce code. L'en-tête du fichier dit aussi le
+  mode (octet 3 au lieu de 1).
+- Activation : choix du code (deux saisies), refus des codes faciles, dépôt
+  au serveur, puis Block Store, puis première sauvegarde.
+- « Changer le code » : `PUT` de la même `K` avec le nouveau code ; l'ancien
+  code n'est pas demandé (la clé est sur le téléphone).
+- Ancien mode : proposition « Passer à un code à 6 chiffres ».
+- Désactivation avec suppression de la copie Drive : `DELETE /coffre` et
+  effacement de l'entrée Block Store.
+
