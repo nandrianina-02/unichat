@@ -50,7 +50,7 @@ const RAFRAICHISSEMENT_APPAREIL = 12 * HEURE;
 const DUREE_ANNONCE = 90 * JOUR;
 const APPAREIL_ACTIF = 30 * JOUR;
 /** Adresse de la dernière version publiée de Finday. */
-export const ADRESSE_VERSION_FINDAY = "https://github.com/nandrianina-02/Finday/releases/download/test/version.json";
+export const ADRESSE_VERSION_FINDAY = "https://github.com/nandrianina-02/Finday/releases/download/stable/version.json";
 
 // --- Réglages ------------------------------------------------------------------------
 

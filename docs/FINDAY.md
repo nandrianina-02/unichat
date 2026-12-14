@@ -296,7 +296,7 @@ l'administration, chaque modification tracée par `tracer`) :
 | `GET /annonces` | toutes, les plus récentes d'abord, avec cible (id et nom du compte) |
 | `POST /annonces` | `{ texte: { fr, en?, mg? }, lien?, cible?: id de compte, versionMin?, versionMax?, notifier: boolean }` |
 | `DELETE /annonces/:id` | retire l'annonce (`retiree_le`) |
-| `GET /versions` | `{ derniere: { versionCode, versionName, notes } | null, versionMin, historique: PublicationFinday[] }` ; `derniere` est lue côté serveur dans `https://github.com/nandrianina-02/Finday/releases/download/test/version.json`. Historique (table `finday_publications`, migration 0018) : date signalée par la CI via `/api/finday-publication` (source `ci`), sinon date où le serveur a lu la version pour la première fois (source `constatee`) ; une date `ci` remplace une date constatée |
+| `GET /versions` | `{ derniere: { versionCode, versionName, notes } | null, versionMin, historique: PublicationFinday[] }` ; `derniere` est lue côté serveur dans `https://github.com/nandrianina-02/Finday/releases/download/stable/version.json`. Historique (table `finday_publications`, migration 0018) : date signalée par la CI via `/api/finday-publication` (source `ci`), sinon date où le serveur a lu la version pour la première fois (source `constatee`) ; une date `ci` remplace une date constatée |
 | `PUT /reglages` | `{ versionMin?, messagerieInternet?, syncWeb?, seuilStockage? (10 à 100, % du budget), seuilEcritures? (1 000 à 100 000) }` ; les seuils ne sont pas exposés aux téléphones (`/finday/config`) |
 
 Notification d'une annonce : à tous, message Firebase **par sujet**
