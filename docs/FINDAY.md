@@ -889,3 +889,92 @@ demandée absente), `refusee` (commande mal formée, inconnue ou périmée),
 `null`). Colonne `motif TEXT` ajoutée à `finday_commandes` (migration
 `0021_finday_motif.sql`). Le web traduit chaque motif en une phrase
 (« Finday n'est pas l'application SMS par défaut du téléphone », etc.).
+
+## 16. Photos des MMS, SMS programmés, notifications et recherche du web
+
+### Type `pieces` : images des MMS
+
+Nouveau type de bloc (`TYPES_SYNC_FINDAY` gagne `pieces`). Un bloc par image,
+nommé `<id du message>-<rang>` (`m123-0`, `m123-1`…) :
+
+```json
+{ "v": 1, "id": "m123", "r": 0, "l": 1024, "h": 768, "j": "/9j/4AAQ…" }
+```
+
+`j` : JPEG en base64 standard, côté le plus long réduit à 1 024 px au plus,
+qualité baissée jusqu'à 100 Kio au plus (une image qui ne tient pas est laissée
+de côté). Seules les images (pas l'audio, la vidéo ni les cartes de visite)
+des **60 MMS les plus récents des 60 derniers jours** sont publiées ; les autres
+disparaissent du serveur comme tout bloc qui n'est plus souhaité. Finday ne
+relit une image que si le message est nouveau pour lui.
+
+Dans le bloc de messages, une entrée MMS (`m: true`) porte en plus :
+- `pj` : nombre d'images publiées dans `pieces` (rangs 0 à `pj - 1`) ;
+- `pa` : nombre de pièces non publiées (autres types, trop lourdes, trop
+  anciennes). Le web affiche alors « Pièce jointe, voir sur le téléphone ».
+
+Le web ne lit un bloc `pieces` que quand la bulle s'affiche, et garde l'image
+en mémoire pour la session. Un clic l'ouvre en grand.
+
+Quota par compte porté à **40 Mio** (3 000 blocs inchangé) : 60 images de
+100 Kio pèsent environ 8 Mio une fois chiffrées.
+
+### Bloc `sms/programmes` : SMS programmés
+
+```json
+{ "v": 1, "programmes": [
+  { "id": "p12", "a": ["+261341234567"], "t": "Texte", "q": 1733600000000, "sim": 1, "c": "9f2a…" }
+] }
+```
+
+`q` : date d'envoi prévue (ms) ; `c` : conversation de l'index si elle existe ;
+`sim` facultatif. Seuls les SMS programmés encore à envoyer y figurent. Bloc
+toujours publié (liste vide s'il n'y en a pas) quand la lecture des SMS est
+permise.
+
+### Commandes ajoutées
+
+| `type` | Champs | Effet |
+|---|---|---|
+| `programmer` | `a` (1 à 10 numéros), `t` (1 à 1 600 caractères), `q` (dans le futur, à un an au plus), `sim` facultatif | programme l'envoi ; notification « SMS programmé depuis le web » sur le téléphone |
+| `modifier_programme` | `id`, `t`, `q` | change le texte et la date |
+| `annuler_programme` | `id` | annule |
+| `envoyer_programme` | `id` | envoie tout de suite |
+
+`id` : identifiant `p…` du bloc `sms/programmes` ; inconnu ou déjà envoyé :
+`echec`, motif `introuvable`. Ces quatre types s'ajoutent à
+`appareil/capacites.actions` ; le web n'offre la programmation que s'ils y
+figurent.
+
+### Notifications du navigateur (web seul, rien côté serveur)
+
+Sur demande de l'utilisateur (bouton dans l'espace Finday, permission
+demandée au clic), le navigateur affiche une notification tant que la page
+est ouverte, même en arrière-plan :
+- **nouveau SMS** : à un avis `finday_bloc` sur `sms/index`, une conversation
+  dont `d` a augmenté et `n` a augmenté. Titre : nom du contact (sinon
+  numéro) ; texte : l'aperçu `p`, déchiffré dans le navigateur. Pas pour une
+  conversation en sourdine (`mu`) ou indésirable (`sp`), ni pour celle qui
+  est ouverte et visible ;
+- **appel manqué** : une entrée `k: "m"` qui n'était pas connue au relevé
+  précédent.
+
+Rien au premier chargement (relevé de départ). Une notification par
+conversation (`tag` = `c`), le clic ramène sur la page et ouvre la
+conversation. Choix gardé dans le navigateur (`localStorage`), désactivable.
+
+### Recherche, sélection, destinataires (web seul)
+
+- **Recherche** : immédiate dans les noms, numéros et aperçus de l'index et
+  dans les contacts ; « Rechercher dans les messages » lit à la demande les
+  blocs de messages (avec progression), les garde en mémoire et liste les
+  messages trouvés, un clic ouvrant la conversation sur le message.
+- **Sélection de messages** : appui long ou case à cocher, puis suppression
+  groupée (`supprimer_messages`, 100 au plus par commande, plusieurs
+  commandes au-delà).
+- **Nouveau message** : destinataires choisis dans les contacts (saisie avec
+  propositions, plusieurs destinataires) ou numéro saisi ; envoi immédiat ou
+  programmé.
+- **Programmés** : vue listant `sms/programmes`, avec modifier, annuler,
+  envoyer maintenant ; dans un fil, les envois programmés de la conversation
+  s'affichent sous les messages.
