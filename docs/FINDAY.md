@@ -278,8 +278,8 @@ Côté utilisateur (`/api/finday`) :
 | `DELETE /sync` | efface toutes les copies du compte → 204 |
 | `POST /commandes` | `{ id, donnees }` → 201 ; réveille Finday |
 | `GET /commandes` | `{ commandes: [{ id, donnees, creeLe }] }` : en attente, moins de 24 h |
-| `GET /commandes/:id` | `{ id, etat, creeLe, traiteeLe }` |
-| `POST /commandes/:id` | `{ etat: "faite" | "echec" }` → 204 |
+| `GET /commandes/:id` | `{ id, etat, creeLe, traiteeLe, motif }` (`motif` : raison d'un échec, §15, sinon `null`) |
+| `POST /commandes/:id` | `{ etat: "faite" }` ou `{ etat: "echec", motif? }` → 204 (§15) |
 
 `type` ∈ `sms`, `appels`, `contacts`, `photos`, `appareil` ; `bloc` : `^[A-Za-z0-9_-]{1,64}$`.
 Si le réglage `sync_web` vaut `0`, `PUT /sync` et `POST /commandes` répondent
@@ -776,15 +776,18 @@ opaques.
 
 ### Avis temps réel (serveur vers web)
 
-Messages **éphémères** de la boîte du compte (`diffuser`, jamais rangés dans
-le journal ni rejoués), envoyés à toutes les connexions temps réel du compte :
+Messages **éphémères** de la boîte du compte (`signalerFinday`, jamais rangés
+dans le journal ni rejoués), envoyés aux seules connexions « Finday seul » du
+compte (voir plus bas) : les appareils UniChat et Finday n'en ont pas l'usage.
 
 - `{ "t": "finday_bloc", "type": "sms", "bloc": "index", "majLe": 1733500000000 }`
-  après chaque `PUT /sync/:type/:bloc` réussi ; `"majLe": null` après un
-  `DELETE /sync/:type/:bloc` ; `{ "t": "finday_bloc", "type": null, "bloc": null, "majLe": null }`
+  après chaque `PUT /sync/:type/:bloc` qui a changé le bloc (un dépôt identique
+  n'écrit rien et n'avise pas) ; `"majLe": null` après un
+  `DELETE /sync/:type/:bloc` qui a retiré un bloc ; `{ "t": "finday_bloc", "type": null, "bloc": null, "majLe": null }`
   après `DELETE /sync` (tout effacé).
-- `{ "t": "finday_commande", "id": "…", "etat": "faite", "motif": "role" }`
-  après `POST /commandes/:id` (`motif` absent s'il n'y en a pas).
+- `{ "t": "finday_commande", "id": "…", "etat": "echec", "motif": "role" }`
+  après le `POST /commandes/:id` qui clôt la commande (`motif` absent s'il n'y
+  en a pas ; un rejeu du même résultat n'avise pas).
 
 Aucun contenu, aucun nom de correspondant : seulement les noms de blocs
 (déjà opaques) et l'état. Un échec de l'avis n'empêche jamais la réponse de la

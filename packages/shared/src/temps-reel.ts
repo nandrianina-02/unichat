@@ -393,7 +393,13 @@ export type MessageServeur =
    */
   | { t: "refuse"; id?: string; message: string; code?: "appareils" | "non_relie" | "version"; appareils?: Record<string, number[]> }
   | { t: "ecrit"; de: string; conversation: string }
-  | { t: "presence"; de: string; enLigne: boolean; vuLe: number | null };
+  | { t: "presence"; de: string; enLigne: boolean; vuLe: number | null }
+  /**
+   * Avis éphémères de Finday (docs/FINDAY.md §15) : un bloc déposé
+   * (`majLe`) ou retiré (`null`) ; `type` et `bloc` à `null` : tout effacé.
+   */
+  | { t: "finday_bloc"; type: string | null; bloc: string | null; majLe: number | null }
+  | { t: "finday_commande"; id: string; etat: "faite" | "echec"; motif?: string };
 
 /** Code de fermeture : la session de l'appareil n'est plus valable. */
 export const FERMETURE_SESSION = 4001;

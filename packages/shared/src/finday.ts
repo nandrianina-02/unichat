@@ -99,14 +99,25 @@ export interface CommandeFinday {
   creeLe: number;
 }
 
+/** Raison d'un échec rapportée par le téléphone (docs/FINDAY.md §15). */
+export const MOTIFS_ECHEC_FINDAY = ["role", "permission", "introuvable", "sim", "refusee", "envoi"] as const;
+export type MotifEchecFinday = (typeof MOTIFS_ECHEC_FINDAY)[number];
+
 export interface SuiviCommandeFinday {
   id: string;
   etat: EtatCommandeFinday;
   creeLe: number;
   traiteeLe: number | null;
+  /** Seulement pour un échec rapporté par un Finday récent. */
+  motif: MotifEchecFinday | null;
 }
 
-export const schemaResultatCommandeFinday = z.object({ etat: z.enum(["faite", "echec"]) }).strict();
+/** Un ancien Finday n'envoie que `etat` ; un motif n'accompagne qu'un échec. */
+export const schemaResultatCommandeFinday = z.discriminatedUnion("etat", [
+  z.object({ etat: z.literal("faite") }).strict(),
+  z.object({ etat: z.literal("echec"), motif: z.enum(MOTIFS_ECHEC_FINDAY).optional() }).strict(),
+]);
+export type ResultatCommandeFinday = z.infer<typeof schemaResultatCommandeFinday>;
 
 // --- Rapports de plantage (docs/FINDAY.md §11) --------------------------------------
 

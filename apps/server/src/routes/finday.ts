@@ -18,6 +18,7 @@ import { clesServeur, deposerCoffre, etatCoffre, ouvrirCoffre, supprimerCoffre }
 import { refus } from "../lib/erreurs";
 import {
   annoncesPour,
+  aviserFinday,
   commandesEnAttente,
   creerCommande,
   deposerBloc,
@@ -85,18 +86,26 @@ finday.put("/sync/:type/:bloc", async (c) => {
   const { type, bloc } = cible(c);
   await exigerSyncActive(c.env.DB);
   const { donnees } = await corpsJson(c, schemaDepotBlocFinday);
-  const majLe = await deposerBloc(c.env.DB, c.get("session").utilisateur_id, type, bloc, donnees, c.get("deps").maintenant());
+  const utilisateurId = c.get("session").utilisateur_id;
+  const { majLe, change } = await deposerBloc(c.env.DB, utilisateurId, type, bloc, donnees, c.get("deps").maintenant());
+  // Contenu identique : rien de neuf à relire pour la page.
+  if (change) await aviserFinday(c.env, utilisateurId, { t: "finday_bloc", type, bloc, majLe });
   return c.json({ majLe });
 });
 
 finday.delete("/sync/:type/:bloc", async (c) => {
   const { type, bloc } = cible(c);
-  await supprimerBloc(c.env.DB, c.get("session").utilisateur_id, type, bloc);
+  const utilisateurId = c.get("session").utilisateur_id;
+  if (await supprimerBloc(c.env.DB, utilisateurId, type, bloc)) {
+    await aviserFinday(c.env, utilisateurId, { t: "finday_bloc", type, bloc, majLe: null });
+  }
   return c.body(null, 204);
 });
 
 finday.delete("/sync", async (c) => {
-  await effacerCopies(c.env.DB, c.get("session").utilisateur_id);
+  const utilisateurId = c.get("session").utilisateur_id;
+  await effacerCopies(c.env.DB, utilisateurId);
+  await aviserFinday(c.env, utilisateurId, { t: "finday_bloc", type: null, bloc: null, majLe: null });
   return c.body(null, 204);
 });
 
@@ -108,7 +117,8 @@ finday.post("/commandes", async (c) => {
   const utilisateurId = c.get("session").utilisateur_id;
   const { maintenant, recuperer } = c.get("deps");
   // Chaque commande réveille le téléphone : un plafond évite d'en faire un outil de harcèlement.
-  await limiter(c, `finday-commande:${utilisateurId}`, 120, 60 * MINUTE);
+  // 300 : les actions du web (lu, archiver, supprimer…) passent aussi par ici, une par conversation.
+  await limiter(c, `finday-commande:${utilisateurId}`, 300, 60 * MINUTE);
   await creerCommande(c.env.DB, utilisateurId, id, donnees, maintenant());
   // La commande est rangée : un réveil raté n'est pas une erreur, le téléphone la lira à sa prochaine synchronisation.
   await reveillerAppareils(c.env, utilisateurId, { type: "finday_commande" }, recuperer, maintenant()).catch(() => undefined);
@@ -130,8 +140,12 @@ finday.get("/commandes/:id", async (c) => {
 finday.post("/commandes/:id", async (c) => {
   const id = z.string().uuid().safeParse(c.req.param("id"));
   if (!id.success) throw refus.introuvable("Commande inconnue.");
-  const { etat } = await corpsJson(c, schemaResultatCommandeFinday);
-  await enregistrerResultat(c.env.DB, c.get("session").utilisateur_id, id.data, etat, c.get("deps").maintenant());
+  const resultat = await corpsJson(c, schemaResultatCommandeFinday);
+  const utilisateurId = c.get("session").utilisateur_id;
+  if (await enregistrerResultat(c.env.DB, utilisateurId, id.data, resultat, c.get("deps").maintenant())) {
+    const motif = resultat.etat === "echec" ? resultat.motif : undefined;
+    await aviserFinday(c.env, utilisateurId, { t: "finday_commande", id: id.data, etat: resultat.etat, ...(motif ? { motif } : {}) });
+  }
   return c.body(null, 204);
 });
 

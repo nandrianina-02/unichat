@@ -285,8 +285,8 @@ export async function preparer(options: { stockage?: boolean; sms?: boolean } = 
     constructor(public jeton: string) {}
 
     /** Ouvre la connexion temps réel et garde tout ce qui arrive, pour l'attendre ensuite. */
-    async tempsReel(origine = ORIGINE) {
-      const reponse = await requete("/api/temps-reel", {
+    async tempsReel(origine = ORIGINE, chemin = "/api/temps-reel") {
+      const reponse = await requete(chemin, {
         headers: { Upgrade: "websocket", Cookie: `__Host-uc_session=${this.jeton}`, Origin: origine },
       });
       const ws = reponse.webSocket;

@@ -1,5 +1,5 @@
 import { deriver, type IdentitePrivee } from "@unichat/chiffrement";
-import type { MetaBlocFinday, TypeSyncFinday } from "@unichat/shared";
+import { FERMETURE_SESSION, type MessageServeur, type MetaBlocFinday, type MotifEchecFinday, type TypeSyncFinday } from "@unichat/shared";
 import { ErreurApi, api } from "./api";
 
 /*
@@ -28,6 +28,16 @@ export interface ConversationSms {
   p: string;
   /** Messages non lus. */
   n: number;
+  /** Épinglée : date d'épinglage (§15). Les champs suivants sont absents d'un ancien Finday. */
+  ep?: number;
+  /** Archivée. */
+  ar?: boolean;
+  /** Indésirable. */
+  sp?: boolean;
+  /** Sourdine active. */
+  mu?: boolean;
+  /** Au moins un correspondant bloqué. */
+  bl?: boolean;
 }
 
 export interface MessageSms {
@@ -90,6 +100,74 @@ export interface ContactFinday {
 
 interface BlocIndex {
   conversations: ConversationSms[];
+}
+interface BlocCapacites {
+  actions?: unknown;
+  sms?: unknown;
+  telephone?: unknown;
+}
+
+/** Ce que le téléphone sait faire à la demande du web (bloc `appareil/capacites`, §15). */
+export interface CapacitesFinday {
+  actions: ReadonlySet<string>;
+  /** Finday est l'application SMS par défaut : sans ce rôle, Android interdit de marquer lu et de supprimer. */
+  sms: boolean;
+  /** Finday est l'application Téléphone par défaut : sans ce rôle, le journal d'appels ne peut pas être modifié. */
+  telephone: boolean;
+}
+
+/** Actions à distance du contrat (§15), en plus de l'envoi de SMS. */
+export type ActionFinday =
+  | { type: "lu" | "epingler" | "archiver" | "sourdine" | "indesirable" | "bloquer"; c: string; val: boolean }
+  | { type: "supprimer"; c: string }
+  | { type: "supprimer_messages"; c: string; ids: string[] }
+  | { type: "appeler"; n: string; sim?: number }
+  | { type: "supprimer_appels"; ids: string[] };
+
+export type TypeActionFinday = ActionFinday["type"];
+
+/** Rôle par défaut sans lequel Android refuse l'action au téléphone. */
+export const ROLE_ACTION: Partial<Record<TypeActionFinday, "sms" | "telephone">> = {
+  lu: "sms",
+  supprimer: "sms",
+  supprimer_messages: "sms",
+  supprimer_appels: "telephone",
+};
+
+export const RAISON_ROLE = {
+  sms: "Finday n'est pas l'application SMS par défaut du téléphone.",
+  telephone: "Finday n'est pas l'application Téléphone par défaut du téléphone.",
+} as const;
+
+/**
+ * Disponibilité d'une action : absente (le téléphone ne la connaît pas, ou ancien
+ * Finday sans bloc de capacités), possible, ou empêchée par un rôle manquant.
+ */
+export function disponibilite(capacites: CapacitesFinday | null | undefined, type: TypeActionFinday): "absente" | "possible" | { raison: string } {
+  if (!capacites || !capacites.actions.has(type)) return "absente";
+  const role = ROLE_ACTION[type];
+  if (role && !capacites[role]) return { raison: RAISON_ROLE[role] };
+  return "possible";
+}
+
+/** Phrase à montrer pour un échec rapporté par le téléphone. */
+export function phraseEchec(type: TypeActionFinday | "sms", motif: MotifEchecFinday | undefined): string {
+  switch (motif) {
+    case "role":
+      return ROLE_ACTION[type as TypeActionFinday] === "telephone" || type === "appeler" ? RAISON_ROLE.telephone : RAISON_ROLE.sms;
+    case "permission":
+      return "Finday n'a pas l'autorisation Android nécessaire sur le téléphone.";
+    case "introuvable":
+      return "Cet élément n'existe plus sur le téléphone.";
+    case "sim":
+      return "La SIM choisie n'est plus dans le téléphone.";
+    case "refusee":
+      return "Le téléphone n'a pas compris cette action : mettez Finday à jour.";
+    case "envoi":
+      return "Android a refusé l'opération sur le téléphone.";
+    default:
+      return "Le téléphone n'a pas pu effectuer cette action.";
+  }
 }
 interface BlocMessages {
   messages: MessageSms[];
@@ -264,6 +342,27 @@ export function libelleMois(mois: string): string {
  * leur date de mise à jour a changé : sans cela, un rafraîchissement
  * périodique referait tout le trajet à chaque fois.
  */
+/** Ce qui a changé : des types de blocs, ou l'affichage local (action en cours ou annulée). */
+export type Changement = ReadonlySet<TypeSyncFinday | "local">;
+
+/** Effet d'une action affiché avant que le téléphone ne l'ait appliqué (§15). */
+interface Surcouche {
+  id: string;
+  c?: string;
+  champs?: Partial<Pick<ConversationSms, "ep" | "ar" | "sp" | "mu" | "bl" | "n">>;
+  supprimee?: boolean;
+  messages?: ReadonlySet<string>;
+  appels?: ReadonlySet<string>;
+  /** Au-delà, l'index du téléphone fait foi ; null tant que la commande n'a pas de réponse. */
+  expire: number | null;
+}
+
+/** Après une réussite, le temps que la passe du téléphone remplace l'effet affiché. */
+const DUREE_SURCOUCHE = 90_000;
+const INTERVALLE_PING = 25_000;
+/** Avis rapprochés (une passe dépose l'index puis un bloc de messages) : une seule relecture. */
+const REGROUPEMENT_AVIS = 300;
+
 export class DepotFinday {
   private readonly cle: Promise<Uint8Array>;
   private readonly cache = new Map<string, { majLe: number; valeur: unknown }>();
@@ -271,9 +370,208 @@ export class DepotFinday {
   private noms: Noms = new Map();
   private signaturePhotos = "";
   private vignettes: Photos = new Map();
+  private readonly ecouteurs = new Set<(c: Changement) => void>();
+  private readonly ecouteursCommandes = new Map<string, Set<(etat: "faite" | "echec", motif?: MotifEchecFinday) => void>>();
+  private readonly ecouteursConnexion = new Set<(connecte: boolean) => void>();
+  private surcouches: Surcouche[] = [];
+  private ws: WebSocket | null = null;
+  private arrete = true;
+  private tentative = 0;
+  private minuteriePing: ReturnType<typeof setInterval> | undefined;
+  private minuterieReconnexion: ReturnType<typeof setTimeout> | undefined;
+  private minuterieAvis: ReturnType<typeof setTimeout> | undefined;
+  private typesEnAttente = new Set<TypeSyncFinday | "local">();
+  /** Connexion temps réel ouverte : la relecture de secours peut s'espacer. */
+  connecte = false;
 
   constructor(identite: IdentitePrivee) {
     this.cle = cleSync(identite);
+  }
+
+  // --- Avis temps réel (§15) -----------------------------------------------------------
+
+  /** Ouvre la connexion « Finday seul » : le serveur y signale chaque bloc déposé et chaque résultat de commande. */
+  demarrer(): void {
+    if (!this.arrete) return;
+    this.arrete = false;
+    this.connecter();
+  }
+
+  arreter(): void {
+    this.arrete = true;
+    clearTimeout(this.minuterieReconnexion);
+    clearInterval(this.minuteriePing);
+    clearTimeout(this.minuterieAvis);
+    const ws = this.ws;
+    this.ws = null;
+    ws?.close();
+    this.majConnexion(false);
+  }
+
+  /** Abonnement aux changements ; rend la fonction de désabonnement. */
+  ecouter(rappel: (c: Changement) => void): () => void {
+    this.ecouteurs.add(rappel);
+    return () => this.ecouteurs.delete(rappel);
+  }
+
+  ecouterConnexion(rappel: (connecte: boolean) => void): () => void {
+    this.ecouteursConnexion.add(rappel);
+    return () => this.ecouteursConnexion.delete(rappel);
+  }
+
+  /** Résultat d'une commande dès que le téléphone l'a rapporté. */
+  ecouterCommande(id: string, rappel: (etat: "faite" | "echec", motif?: MotifEchecFinday) => void): () => void {
+    const liste = this.ecouteursCommandes.get(id) ?? new Set();
+    liste.add(rappel);
+    this.ecouteursCommandes.set(id, liste);
+    return () => {
+      liste.delete(rappel);
+      if (liste.size === 0) this.ecouteursCommandes.delete(id);
+    };
+  }
+
+  private connecter(): void {
+    if (this.arrete) return;
+    const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/temps-reel?finday=1`);
+    this.ws = ws;
+    ws.onopen = () => {
+      this.tentative = 0;
+      this.majConnexion(true);
+      clearInterval(this.minuteriePing);
+      this.minuteriePing = setInterval(() => ws.readyState === WebSocket.OPEN && ws.send('{"t":"ping"}'), INTERVALLE_PING);
+      // Des avis ont pu être perdus pendant la coupure : tout est relu une fois.
+      this.signaler(["sms", "appels", "contacts", "photos", "appareil"]);
+    };
+    ws.onmessage = (e) => {
+      let m: MessageServeur;
+      try {
+        m = JSON.parse(String(e.data)) as MessageServeur;
+      } catch {
+        return;
+      }
+      this.recevoir(m);
+    };
+    ws.onclose = (e) => {
+      if (this.ws !== ws) return;
+      this.ws = null;
+      clearInterval(this.minuteriePing);
+      this.majConnexion(false);
+      // Session fermée : les appels de l'API le diront à la page, inutile d'insister.
+      if (this.arrete || e.code === FERMETURE_SESSION) return;
+      const delai = Math.min(30_000, 1000 * 2 ** this.tentative) + Math.random() * 500;
+      this.tentative += 1;
+      this.minuterieReconnexion = setTimeout(() => this.connecter(), delai);
+    };
+  }
+
+  private recevoir(m: MessageServeur): void {
+    if (m.t === "finday_bloc") {
+      if (m.type === null) {
+        this.cache.clear();
+        this.signaler(["sms", "appels", "contacts", "photos", "appareil"]);
+        return;
+      }
+      if (m.majLe === null) this.cache.delete(`${m.type}/${m.bloc}`);
+      this.signaler([m.type as TypeSyncFinday]);
+    } else if (m.t === "finday_commande") {
+      const motif = m.motif as MotifEchecFinday | undefined;
+      for (const rappel of [...(this.ecouteursCommandes.get(m.id) ?? [])]) rappel(m.etat, motif);
+    }
+  }
+
+  private majConnexion(connecte: boolean): void {
+    if (this.connecte === connecte) return;
+    this.connecte = connecte;
+    for (const rappel of [...this.ecouteursConnexion]) rappel(connecte);
+  }
+
+  /** Regroupe les avis : une passe du téléphone en produit plusieurs à la suite. */
+  private signaler(types: (TypeSyncFinday | "local")[]): void {
+    for (const t of types) this.typesEnAttente.add(t);
+    if (this.minuterieAvis !== undefined) return;
+    this.minuterieAvis = setTimeout(() => {
+      this.minuterieAvis = undefined;
+      const lot: Changement = this.typesEnAttente;
+      this.typesEnAttente = new Set();
+      for (const rappel of [...this.ecouteurs]) rappel(lot);
+    }, REGROUPEMENT_AVIS);
+  }
+
+  // --- Effets affichés avant confirmation ----------------------------------------------
+
+  private surcouchesActives(): Surcouche[] {
+    const maintenant = Date.now();
+    this.surcouches = this.surcouches.filter((s) => s.expire === null || s.expire > maintenant);
+    return this.surcouches;
+  }
+
+  private appliquerIndex(liste: ConversationSms[]): ConversationSms[] {
+    const surcouches = this.surcouchesActives();
+    if (surcouches.length === 0) return liste;
+    const supprimees = new Set<string>();
+    const champs = new Map<string, Partial<ConversationSms>>();
+    for (const s of surcouches) {
+      if (!s.c) continue;
+      if (s.supprimee) supprimees.add(s.c);
+      if (s.champs) champs.set(s.c, { ...champs.get(s.c), ...s.champs });
+    }
+    return liste.filter((c) => !supprimees.has(c.c)).map((c) => (champs.has(c.c) ? { ...c, ...champs.get(c.c) } : c));
+  }
+
+  private masques(genre: "messages" | "appels"): Set<string> {
+    const ids = new Set<string>();
+    for (const s of this.surcouchesActives()) for (const id of s[genre] ?? []) ids.add(id);
+    return ids;
+  }
+
+  /**
+   * Envoie une action au téléphone (§15) et en affiche l'effet aussitôt. L'effet
+   * est retiré si la commande échoue ou reste sans réponse ; réussie, il reste le
+   * temps que la passe du téléphone publie l'état réel.
+   */
+  async agir(action: ActionFinday, conversation?: ConversationSms): Promise<{ id: string; creeLe: number }> {
+    const surcouche = this.effet(action, conversation);
+    const { id, creeLe } = await this.commander(action);
+    if (surcouche) {
+      this.surcouches.push({ ...surcouche, id });
+      this.signaler(["local"]);
+    }
+    return { id, creeLe };
+  }
+
+  /** Clôt l'effet affiché d'une action : retiré sur échec, gardé un temps sur réussite. */
+  conclure(id: string, etat: ResultatCommande): void {
+    const s = this.surcouches.find((x) => x.id === id);
+    if (!s) return;
+    if (etat === "faite") s.expire = Date.now() + DUREE_SURCOUCHE;
+    else this.surcouches = this.surcouches.filter((x) => x.id !== id);
+    this.signaler(["local"]);
+  }
+
+  private effet(action: ActionFinday, conversation?: ConversationSms): Omit<Surcouche, "id"> | null {
+    const base = { expire: null };
+    switch (action.type) {
+      case "lu":
+        return { ...base, c: action.c, champs: { n: action.val ? 0 : Math.max(1, conversation?.n ?? 0) } };
+      case "epingler":
+        return { ...base, c: action.c, champs: { ep: action.val ? Date.now() : undefined } };
+      case "archiver":
+        return { ...base, c: action.c, champs: { ar: action.val } };
+      case "sourdine":
+        return { ...base, c: action.c, champs: { mu: action.val } };
+      case "indesirable":
+        return { ...base, c: action.c, champs: { sp: action.val } };
+      case "bloquer":
+        return { ...base, c: action.c, champs: { bl: action.val } };
+      case "supprimer":
+        return { ...base, c: action.c, supprimee: true };
+      case "supprimer_messages":
+        return { ...base, messages: new Set(action.ids) };
+      case "supprimer_appels":
+        return { ...base, appels: new Set(action.ids) };
+      case "appeler":
+        return null;
+    }
   }
 
   /** Liste des blocs d'un type, sans leur contenu. */
@@ -306,7 +604,18 @@ export class DepotFinday {
     const index = (await this.lister("sms")).find((b) => b.bloc === "index");
     if (!index) return [];
     const bloc = await this.lire<BlocIndex>("sms", "index", index.majLe);
-    return bloc ? [...bloc.conversations].sort((a, b) => b.d - a.d) : [];
+    // Épinglées d'abord, la plus récemment épinglée en tête (§15), puis par dernier message.
+    return bloc ? this.appliquerIndex(bloc.conversations).sort((a, b) => (b.ep ?? 0) - (a.ep ?? 0) || b.d - a.d) : [];
+  }
+
+  /** Capacités publiées par le téléphone ; null pour un ancien Finday (envoi de SMS seulement). */
+  async capacites(): Promise<CapacitesFinday | null> {
+    const meta = (await this.lister("appareil")).find((b) => b.bloc === "capacites");
+    if (!meta) return null;
+    const bloc = await this.lire<BlocCapacites>("appareil", "capacites", meta.majLe);
+    if (!bloc) return null;
+    const actions = Array.isArray(bloc.actions) ? bloc.actions.filter((a): a is string => typeof a === "string") : [];
+    return { actions: new Set(actions), sms: bloc.sms === true, telephone: bloc.telephone === true };
   }
 
   /** Noms des contacts par adresse normalisée. Un échec de lecture n'empêche pas d'afficher les numéros. */
@@ -370,7 +679,11 @@ export class DepotFinday {
   /** Messages d'un mois, du plus ancien au plus récent. */
   async messagesDuMois(groupe: GroupeMois): Promise<MessageSms[]> {
     const blocs = await Promise.all(groupe.blocs.map((m) => this.lire<BlocMessages>("sms", m.bloc, m.majLe)));
-    return blocs.flatMap((b) => b?.messages ?? []).sort((a, b) => a.d - b.d);
+    const masques = this.masques("messages");
+    return blocs
+      .flatMap((b) => b?.messages ?? [])
+      .filter((m) => !masques.has(m.id))
+      .sort((a, b) => a.d - b.d);
   }
 
   /** Mois d'appels disponibles, du plus récent au plus ancien. */
@@ -386,7 +699,11 @@ export class DepotFinday {
   /** Appels d'un mois, du plus récent au plus ancien. */
   async appelsDuMois(groupe: GroupeMois): Promise<AppelFinday[]> {
     const blocs = await Promise.all(groupe.blocs.map((m) => this.lire<BlocAppels>("appels", m.bloc, m.majLe)));
-    return blocs.flatMap((b) => b?.appels ?? []).sort((a, b) => b.d - a.d);
+    const masques = this.masques("appels");
+    return blocs
+      .flatMap((b) => b?.appels ?? [])
+      .filter((a) => !masques.has(a.id))
+      .sort((a, b) => b.d - a.d);
   }
 
   /** Date de la synchronisation la plus récente (tous types de blocs), ou null si le téléphone n'a rien envoyé. */
@@ -400,10 +717,14 @@ export class DepotFinday {
    * l'envoie. `sim` : emplacement de la SIM voulue (§4) ; sans lui, SIM par défaut.
    */
   async envoyer(adresses: string[], texte: string, sim?: number): Promise<{ id: string; creeLe: number }> {
+    return this.commander({ type: "sms", a: adresses, t: texte, ...(sim ? { sim } : {}) });
+  }
+
+  /** Chiffre et dépose une commande ; `d` (date de création) est chiffré avec le reste (§4). */
+  private async commander(contenu: { type: string } & Record<string, unknown>): Promise<{ id: string; creeLe: number }> {
     const id = crypto.randomUUID();
     const creeLe = Date.now();
-    const contenu = { v: 1, type: "sms", a: adresses, t: texte, d: Date.now(), ...(sim ? { sim } : {}) };
-    const donnees = await chiffrerCommande(await this.cle, id, contenu);
+    const donnees = await chiffrerCommande(await this.cle, id, { v: 1, ...contenu, d: creeLe });
     await api.finday.creerCommande(id, donnees);
     return { id, creeLe };
   }
@@ -413,6 +734,12 @@ export class DepotFinday {
 
 export type ResultatCommande = "attente" | "faite" | "echec" | "expiree" | "injoignable";
 
+/** État d'une commande et, pour un échec rapporté par un Finday récent, sa raison. */
+export interface SuiviCommande {
+  etat: ResultatCommande;
+  motif?: MotifEchecFinday;
+}
+
 export const INTERVALLE_SUIVI = 3000;
 /** Au bout de ce délai en attente, on prévient que le téléphone tarde, avant de le dire injoignable. */
 export const DELAI_LENT = 30 * 1000;
@@ -420,37 +747,41 @@ export const DELAI_LENT = 30 * 1000;
 export const DELAI_SUIVI = 2 * 60 * 1000;
 
 /**
- * Interroge l'état de la commande toutes les 3 s pendant 2 min au plus.
- * `surEtat` est appelé à chaque changement ; la promesse rend l'état final.
- * Une coupure réseau passagère ne met pas fin au suivi.
+ * Suit une commande jusqu'à son état final : l'avis temps réel du serveur y
+ * met fin aussitôt ; à défaut (connexion coupée), l'état est relu toutes les
+ * 3 s pendant 2 min au plus. Une coupure réseau passagère ne met pas fin au suivi.
  */
-export async function suivreCommande(id: string, surEtat: (etat: ResultatCommande) => void, signal: AbortSignal): Promise<ResultatCommande> {
+export async function suivreCommande(depot: DepotFinday, id: string, signal: AbortSignal): Promise<SuiviCommande> {
   const fin = Date.now() + DELAI_SUIVI;
-  while (!signal.aborted) {
-    await new Promise<void>((resolu) => {
-      const minuterie = setTimeout(resolu, INTERVALLE_SUIVI);
-      signal.addEventListener("abort", () => (clearTimeout(minuterie), resolu()), { once: true });
-    });
-    if (signal.aborted) break;
-    try {
-      const { etat } = await api.finday.commande(id);
-      if (etat !== "attente") {
-        surEtat(etat);
-        return etat;
+  let avis: SuiviCommande | null = null;
+  let reveil: (() => void) | null = null;
+  const desabonner = depot.ecouterCommande(id, (etat, motif) => {
+    avis = { etat, ...(motif ? { motif } : {}) };
+    reveil?.();
+  });
+  try {
+    while (!signal.aborted) {
+      await new Promise<void>((resolu) => {
+        const minuterie = setTimeout(resolu, INTERVALLE_SUIVI);
+        reveil = () => (clearTimeout(minuterie), resolu());
+        signal.addEventListener("abort", reveil, { once: true });
+      });
+      if (avis) return avis;
+      if (signal.aborted) break;
+      try {
+        const suivi = await api.finday.commande(id);
+        if (suivi.etat !== "attente") return { etat: suivi.etat, ...(suivi.motif ? { motif: suivi.motif } : {}) };
+      } catch (e) {
+        // Commande introuvable : elle a été purgée, le téléphone ne l'exécutera plus.
+        if (e instanceof ErreurApi && e.statut === 404) return { etat: "injoignable" };
       }
-    } catch (e) {
-      // Commande introuvable : elle a été purgée, le téléphone ne l'exécutera plus.
-      if (e instanceof ErreurApi && e.statut === 404) {
-        surEtat("injoignable");
-        return "injoignable";
-      }
+      if (avis) return avis;
+      if (Date.now() >= fin) return { etat: "injoignable" };
     }
-    if (Date.now() >= fin) {
-      surEtat("injoignable");
-      return "injoignable";
-    }
+    return { etat: "attente" };
+  } finally {
+    desabonner();
   }
-  return "attente";
 }
 
 export const messageFinday = (e: unknown): string =>

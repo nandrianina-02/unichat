@@ -1,15 +1,39 @@
 import clsx from "clsx";
-import { ArrowLeft, CardSim, CircleCheck, Clock, Hourglass, Lock, LoaderCircle, Paperclip, Send, SendHorizontal, TriangleAlert, WifiOff, type LucideIcon } from "lucide-react";
+import {
+  ArrowLeft,
+  CardSim,
+  ChevronDown,
+  CircleCheck,
+  Clock,
+  EllipsisVertical,
+  Hourglass,
+  Lock,
+  LoaderCircle,
+  Paperclip,
+  Phone,
+  Send,
+  SendHorizontal,
+  Trash2,
+  TriangleAlert,
+  WifiOff,
+  type LucideIcon,
+} from "lucide-react";
+import type { MotifEchecFinday } from "@unichat/shared";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Apparition } from "../composants/Apparition";
 import { BoutonIcone } from "../composants/BoutonIcone";
+import { Menu, useFermetureExterieure, type ElementMenu } from "../composants/Menu";
 import { TexteMessage } from "../composants/TexteMessage";
+import { useAppuiLong } from "../lib/appui";
 import {
   DELAI_LENT,
+  disponibilite,
   estNouvelleConversation,
   estSyncCoupee,
   formaterAdresse,
   messageFinday,
   nomConversation,
+  phraseEchec,
   photoAdresses,
   suivreCommande,
   type ConversationSms,
@@ -19,9 +43,9 @@ import {
   type ResultatCommande,
   type SimFinday,
 } from "../lib/finday";
-import { useDonneesFinday, type EtatFinday } from "../lib/finday-react";
+import { useActionsFinday, useDonneesFinday, type EtatFinday } from "../lib/finday-react";
 import { heureCourte, jourMessage } from "../lib/format";
-import { Pastille } from "../panneaux/Finday";
+import { AvisAction, ConfirmerSuppression, Pastille, elementsAppeler, elementsConversation } from "../panneaux/Finday";
 
 type Pret = Extract<EtatFinday, { statut: "pret" }>;
 
@@ -40,6 +64,7 @@ interface Envoi {
   texte: string;
   creeLe: number;
   etat: ResultatCommande | "envoi";
+  motif?: MotifEchecFinday;
 }
 
 const ETATS_ENVOI: Record<Envoi["etat"], string> = {
@@ -62,11 +87,17 @@ interface Props {
 /** Fil d'une conversation SMS du téléphone, avec l'envoi d'un SMS par le téléphone lui-même. */
 export function FilFinday({ finday, conversation: c, onFermer, onBasculer }: Props) {
   const { depot, config, majConfig } = finday;
-  const contacts = useDonneesFinday(() => depot.contacts(), "contacts", 120_000);
+  const contacts = useDonneesFinday(() => depot.contacts(), "contacts", 120_000, { depot, types: ["contacts"] });
   const noms: Noms = contacts.donnees ?? AUCUN_NOM;
-  const photos = useDonneesFinday(() => depot.photos(), "photos", 300_000);
-  // Les SIM changent rarement (carte retirée, SIM par défaut modifiée) : un contrôle toutes les cinq minutes suffit.
-  const simsLues = useDonneesFinday(() => depot.sims(), "sims", 300_000);
+  const photos = useDonneesFinday(() => depot.photos(), "photos", 300_000, { depot, types: ["photos"] });
+  // Les SIM changent rarement (carte retirée, SIM par défaut modifiée) : l'avis du serveur suffit, la relecture n'est qu'un secours.
+  const simsLues = useDonneesFinday(() => depot.sims(), "sims", 300_000, { depot, types: ["appareil"] });
+  const capacites = useDonneesFinday(() => depot.capacites(), "capacites", 300_000, { depot, types: ["appareil"] });
+  const actions = useActionsFinday(depot, majConfig);
+  const [suppression, setSuppression] = useState<"conversation" | MessageSms | null>(null);
+  const [menu, setMenu] = useState<"options" | "appeler" | null>(null);
+  const zoneMenu = useRef<HTMLDivElement>(null);
+  useFermetureExterieure(menu !== null, zoneMenu, () => setMenu(null));
   const sims = simsLues.donnees ?? AUCUNE_SIM;
   const [simChoisie, setSimChoisie] = useState<number | null>(null);
   // Tant que rien n'est choisi, la SIM par défaut du téléphone ; une SIM retirée entre-temps n'est plus proposée.
@@ -88,12 +119,13 @@ export function FilFinday({ finday, conversation: c, onFermer, onBasculer }: Pro
     },
     `${c.c}|${mois}`,
     20_000,
+    { depot, types: ["sms"] },
   );
   const { donnees, recharger } = fil;
 
   // Un brouillon n'a pas d'identifiant : il n'existe dans l'index qu'une fois le SMS envoyé et resynchronisé.
   const brouillon = estNouvelleConversation(c);
-  const index = useDonneesFinday(() => (brouillon ? depot.conversations() : Promise.resolve([])), `bascule|${c.c}`, brouillon ? 6000 : 0);
+  const index = useDonneesFinday(() => (brouillon ? depot.conversations() : Promise.resolve([])), `bascule|${c.c}`, brouillon ? 6000 : 0, brouillon ? { depot, types: ["sms"] } : undefined);
   useEffect(() => {
     if (!brouillon || !onBasculer) return;
     const cle = [...c.a].sort().join(",");
@@ -150,6 +182,10 @@ export function FilFinday({ finday, conversation: c, onFermer, onBasculer }: Pro
   const nom = nomConversation(c.a, noms);
   const numeros = c.a.map(formaterAdresse).join(", ");
   const coupee = config !== null && !config.syncWeb;
+  // Conversation à plusieurs : un numéro par entrée ; seule, la SIM se choisit dans le menu quand il y en a plusieurs.
+  const appeler: ElementMenu[] = c.a.flatMap((a) => elementsAppeler(a, sims, capacites.donnees, actions.agir, c.a.length > 1));
+  const appelDirect = appeler.length === 1 && appeler[0] !== "separateur" ? appeler[0]! : null;
+  const options = elementsConversation(c, capacites.donnees, actions.agir, () => setSuppression("conversation"));
 
   async function envoyer(texte: string): Promise<string | null> {
     try {
@@ -157,11 +193,13 @@ export function FilFinday({ finday, conversation: c, onFermer, onBasculer }: Pro
       const { id, creeLe } = await depot.envoyer(c.a, texte, sims.length > 1 ? sim : undefined);
       proche.current = true;
       setEnvois((liste) => [...liste, { id, texte, creeLe, etat: "envoi" }]);
-      const majEtat = (etat: ResultatCommande) => setEnvois((liste) => liste.map((e) => (e.id === id ? { ...e, etat } : e)));
-      void suivreCommande(id, majEtat, suivis.current.signal).then((etat) => {
-        // Le téléphone resynchronise la conversation après l'envoi : on relit sans attendre le rafraîchissement périodique.
-        if (etat === "faite" || etat === "echec") setTimeout(recharger, 2500);
-        if (etat === "faite") setTimeout(index.recharger, 2500);
+      const majEtat = (etat: ResultatCommande, motif?: MotifEchecFinday) => setEnvois((liste) => liste.map((e) => (e.id === id ? { ...e, etat, motif } : e)));
+      void suivreCommande(depot, id, suivis.current.signal).then(({ etat, motif }) => {
+        if (etat === "attente") return;
+        majEtat(etat, motif);
+        // Sans connexion temps réel, aucun avis n'annoncera la resynchronisation : on relit après la passe du téléphone.
+        if (!depot.connecte && (etat === "faite" || etat === "echec")) setTimeout(recharger, 2500);
+        if (!depot.connecte && etat === "faite") setTimeout(index.recharger, 2500);
       });
       majEtat("attente");
       return null;
@@ -185,7 +223,29 @@ export function FilFinday({ finday, conversation: c, onFermer, onBasculer }: Pro
           <span className="block truncate text-[16px] text-texte">{nom}</span>
           <span className="block truncate text-[13px] text-texte-2">{nom === numeros ? "SMS du téléphone" : numeros}</span>
         </span>
+        <div ref={zoneMenu} className="relative flex items-center gap-1">
+          {appeler.length > 0 && (
+            <BoutonIcone
+              libelle={appelDirect ? "Appeler depuis le téléphone" : "Appeler"}
+              onClick={() => (appelDirect ? appelDirect.action() : setMenu(menu === "appeler" ? null : "appeler"))}
+              disabled={appelDirect?.desactive !== undefined}
+            >
+              <Phone size={20} />
+            </BoutonIcone>
+          )}
+          {options.length > 0 && (
+            <BoutonIcone libelle="Options de la conversation" onClick={() => setMenu(menu === "options" ? null : "options")}>
+              <EllipsisVertical size={20} />
+            </BoutonIcone>
+          )}
+          <Apparition>
+            {menu && (
+              <Menu className="right-0 top-11 max-h-[calc(100vh-80px)] overflow-y-auto" elements={menu === "appeler" ? appeler : options} onChoix={() => setMenu(null)} />
+            )}
+          </Apparition>
+        </div>
       </header>
+      <AvisAction avis={actions.avis} onFermer={actions.effacerAvis} className="mt-2" />
 
       <div
         ref={zone}
@@ -233,7 +293,14 @@ export function FilFinday({ finday, conversation: c, onFermer, onBasculer }: Pro
                   <span className="rounded-lg bg-panneau/90 px-3 py-1 text-[12.5px] text-texte-2 shadow-sm">{l.jour}</span>
                 </div>
               ) : (
-                <Bulle key={l.message.id} message={l.message} premier={l.premier} multiSim={sims.length > 1} />
+                <Bulle
+                  key={l.message.id}
+                  message={l.message}
+                  premier={l.premier}
+                  multiSim={sims.length > 1}
+                  suppression={brouillon ? "absente" : disponibilite(capacites.donnees, "supprimer_messages")}
+                  onSupprimer={() => setSuppression(l.message)}
+                />
               ),
             )}
           </>
@@ -244,6 +311,28 @@ export function FilFinday({ finday, conversation: c, onFermer, onBasculer }: Pro
       </div>
 
       <Saisie coupee={coupee} onEnvoyer={envoyer} sims={sims} sim={sim} onSim={setSimChoisie} />
+      <Apparition>
+        {suppression === "conversation" ? (
+          <ConfirmerSuppression
+            titre="Supprimer la conversation ?"
+            onConfirmer={() => {
+              void actions.agir({ type: "supprimer", c: c.c }, c);
+              onFermer();
+            }}
+            onFermer={() => setSuppression(null)}
+          >
+            Tous les messages avec {nom} seront supprimés du téléphone. Cette action est définitive.
+          </ConfirmerSuppression>
+        ) : suppression ? (
+          <ConfirmerSuppression
+            titre="Supprimer ce message ?"
+            onConfirmer={() => void actions.agir({ type: "supprimer_messages", c: c.c, ids: [suppression.id] }, c)}
+            onFermer={() => setSuppression(null)}
+          >
+            Le message sera supprimé du téléphone. Cette action est définitive.
+          </ConfirmerSuppression>
+        ) : null}
+      </Apparition>
     </section>
   );
 }
@@ -262,18 +351,61 @@ function etatMessage(m: MessageSms): { libelle: string; icone: LucideIcon; alert
   return { libelle: "Envoyé", icone: Send, alerte: false };
 }
 
-function Bulle({ message: m, premier, multiSim }: { message: MessageSms; premier: boolean; multiSim: boolean }) {
+function Bulle({
+  message: m,
+  premier,
+  multiSim,
+  suppression,
+  onSupprimer,
+}: {
+  message: MessageSms;
+  premier: boolean;
+  multiSim: boolean;
+  suppression: ReturnType<typeof disponibilite>;
+  onSupprimer: () => void;
+}) {
   const mien = m.b !== "r";
   const etat = etatMessage(m);
+  const [menu, setMenu] = useState(false);
+  const cadre = useRef<HTMLDivElement>(null);
+  useFermetureExterieure(menu, cadre, () => setMenu(false));
+  const elements: ElementMenu[] =
+    suppression === "absente"
+      ? []
+      : [{ icone: Trash2, libelle: "Supprimer du téléphone", action: onSupprimer, danger: true, ...(suppression === "possible" ? {} : { desactive: suppression.raison }) }];
+  const appui = useAppuiLong(() => setMenu(true), elements.length > 0);
   return (
     <div className={clsx("flex px-3 md:px-[7%]", mien ? "justify-end" : "justify-start", premier ? "mt-2" : "mt-0.5")}>
       <div
+        ref={cadre}
+        {...appui.gestionnaires}
         className={clsx(
-          "relative max-w-[85%] rounded-lg px-2.5 pt-1.5 pb-1.5 text-[14.5px] leading-[19px] text-texte shadow-sm md:max-w-[70%]",
+          "group relative max-w-[85%] rounded-lg px-2.5 pt-1.5 pb-1.5 text-[14.5px] leading-[19px] text-texte shadow-sm tactile:select-none md:max-w-[70%]",
           mien ? "bg-bulle-envoyee" : "bg-bulle-recue",
           premier && (mien ? "rounded-tr-none" : "rounded-tl-none"),
+          menu && "z-20",
         )}
       >
+        {elements.length > 0 && (
+          <button
+            type="button"
+            aria-label="Options du message"
+            title="Options"
+            aria-haspopup="menu"
+            aria-expanded={menu}
+            onClick={() => setMenu((o) => !o)}
+            className={clsx(
+              "absolute top-1 right-1 flex size-6 items-center justify-center rounded-full text-texte-2 transition-opacity tactile:hidden",
+              mien ? "bg-bulle-envoyee" : "bg-bulle-recue",
+              menu ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100",
+            )}
+          >
+            <ChevronDown size={16} />
+          </button>
+        )}
+        <Apparition>
+          {menu && <Menu className={clsx("top-7", mien ? "right-0" : "left-0")} elements={elements} onChoix={() => setMenu(false)} />}
+        </Apparition>
         {m.m && (
           <span className="mb-1 flex items-center gap-1.5 text-[13px] text-texte-2 italic">
             <Paperclip size={14} className="shrink-0" aria-hidden="true" /> Pièce jointe, voir sur le téléphone
@@ -322,7 +454,7 @@ function BulleEnvoi({ envoi: e }: { envoi: Envoi }) {
         <p className="break-words whitespace-pre-wrap">{e.texte}</p>
         <span role="status" className={clsx("mt-0.5 flex items-center justify-end gap-1.5 text-[11.5px]", echec ? "text-danger" : "text-texte-2")}>
           <Icone size={12} className={clsx(Icone === LoaderCircle && "animate-spin")} aria-hidden="true" />
-          {ETATS_ENVOI[e.etat]}
+          {e.etat === "echec" && e.motif ? phraseEchec("sms", e.motif) : ETATS_ENVOI[e.etat]}
         </span>
         {lent && (
           <span role="status" className="animate-fade mt-0.5 flex items-center justify-end gap-1.5 text-[11.5px] text-texte-2">

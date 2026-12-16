@@ -1,5 +1,8 @@
 import {
   ALERTE_ECRITURES_JOUR_FINDAY,
+  MOTIFS_ECHEC_FINDAY,
+  type MotifEchecFinday,
+  type ResultatCommandeFinday,
   ALERTE_STOCKAGE_FINDAY,
   BUDGET_OCTETS_FINDAY,
   DUREE_COMMANDE_FINDAY,
@@ -33,6 +36,7 @@ import {
   type VersionPubliee,
 } from "@unichat/shared";
 import { z } from "zod";
+import type { AvisFinday } from "../temps-reel/boite";
 import type { Bindings } from "../types";
 import { Refus } from "./erreurs";
 import { envoyerFcm, envoyerFcmSujet, lireCompteService } from "./fcm";
@@ -349,7 +353,7 @@ export async function deposerBloc(
   bloc: string,
   donnees: string,
   maintenant: number,
-): Promise<number> {
+): Promise<{ majLe: number; change: boolean }> {
   const taille = donnees.length;
   const existant = await db
     .prepare("SELECT taille FROM finday_blocs WHERE utilisateur_id = ?1 AND type = ?2 AND bloc = ?3")
@@ -365,7 +369,7 @@ export async function deposerBloc(
     throw new Refus(413, "quota_finday", "Espace de synchronisation Finday plein : effacez les copies du serveur depuis Finday, puis recommencez.");
   }
   // Contenu identique : aucune écriture, la date reste celle du dépôt précédent.
-  await db
+  const { meta } = await db
     .prepare(
       `INSERT INTO finday_blocs (utilisateur_id, type, bloc, donnees, taille, maj_le) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
        ON CONFLICT (utilisateur_id, type, bloc) DO UPDATE SET donnees = excluded.donnees, taille = excluded.taille, maj_le = excluded.maj_le
@@ -377,11 +381,13 @@ export async function deposerBloc(
     .prepare("SELECT maj_le FROM finday_blocs WHERE utilisateur_id = ?1 AND type = ?2 AND bloc = ?3")
     .bind(utilisateurId, type, bloc)
     .first<{ maj_le: number }>();
-  return l?.maj_le ?? maintenant;
+  return { majLe: l?.maj_le ?? maintenant, change: meta.changes > 0 };
 }
 
-export async function supprimerBloc(db: D1Database, utilisateurId: string, type: TypeSyncFinday, bloc: string): Promise<void> {
-  await db.prepare("DELETE FROM finday_blocs WHERE utilisateur_id = ?1 AND type = ?2 AND bloc = ?3").bind(utilisateurId, type, bloc).run();
+/** Vrai si un bloc a réellement été retiré. */
+export async function supprimerBloc(db: D1Database, utilisateurId: string, type: TypeSyncFinday, bloc: string): Promise<boolean> {
+  const { meta } = await db.prepare("DELETE FROM finday_blocs WHERE utilisateur_id = ?1 AND type = ?2 AND bloc = ?3").bind(utilisateurId, type, bloc).run();
+  return meta.changes > 0;
 }
 
 /** Effacement total : copies et commandes en attente du compte (la synchronisation vient d'être désactivée). */
@@ -414,30 +420,49 @@ export async function commandesEnAttente(db: D1Database, utilisateurId: string, 
 /** Une commande en attente de plus de 24 h est déjà « expirée », même avant le passage de la tâche planifiée. */
 export async function suivreCommande(db: D1Database, utilisateurId: string, id: string, maintenant: number): Promise<SuiviCommandeFinday | null> {
   const l = await db
-    .prepare("SELECT etat, cree_le, traitee_le FROM finday_commandes WHERE id = ?1 AND utilisateur_id = ?2")
+    .prepare("SELECT etat, cree_le, traitee_le, motif FROM finday_commandes WHERE id = ?1 AND utilisateur_id = ?2")
     .bind(id, utilisateurId)
-    .first<{ etat: EtatCommandeFinday; cree_le: number; traitee_le: number | null }>();
+    .first<{ etat: EtatCommandeFinday; cree_le: number; traitee_le: number | null; motif: string | null }>();
   if (!l) return null;
   const perimee = l.etat === "attente" && maintenant - l.cree_le >= DUREE_COMMANDE_FINDAY;
-  return { id, etat: perimee ? "expiree" : l.etat, creeLe: l.cree_le, traiteeLe: l.traitee_le };
+  const motif = l.etat === "echec" && (MOTIFS_ECHEC_FINDAY as readonly string[]).includes(l.motif ?? "") ? (l.motif as MotifEchecFinday) : null;
+  return { id, etat: perimee ? "expiree" : l.etat, creeLe: l.cree_le, traiteeLe: l.traitee_le, motif };
 }
 
-/** Résultat posté par le téléphone. Rejouer le même résultat est sans effet ; en changer est refusé. */
+/**
+ * Résultat posté par le téléphone. Rejouer le même résultat est sans effet ; en changer est refusé.
+ * Vrai si cet appel a clôturé la commande : c'est alors seulement que le web en est avisé.
+ */
 export async function enregistrerResultat(
   db: D1Database,
   utilisateurId: string,
   id: string,
-  etat: "faite" | "echec",
+  resultat: ResultatCommandeFinday,
   maintenant: number,
-): Promise<void> {
+): Promise<boolean> {
   const suivi = await suivreCommande(db, utilisateurId, id, maintenant);
   if (!suivi) throw new Refus(404, "introuvable", "Commande inconnue.");
-  if (suivi.etat === etat) return;
+  if (suivi.etat === resultat.etat) return false;
   if (suivi.etat !== "attente") throw new Refus(409, "conflit", "Cette commande est déjà clôturée.");
-  await db
-    .prepare("UPDATE finday_commandes SET etat = ?1, traitee_le = ?2 WHERE id = ?3 AND utilisateur_id = ?4 AND etat = 'attente'")
-    .bind(etat, maintenant, id, utilisateurId)
+  const motif = resultat.etat === "echec" ? (resultat.motif ?? null) : null;
+  const { meta } = await db
+    .prepare("UPDATE finday_commandes SET etat = ?1, traitee_le = ?2, motif = ?3 WHERE id = ?4 AND utilisateur_id = ?5 AND etat = 'attente'")
+    .bind(resultat.etat, maintenant, motif, id, utilisateurId)
     .run();
+  return meta.changes > 0;
+}
+
+/**
+ * Avis temps réel aux pages Finday du compte (docs/FINDAY.md §15). Un seul
+ * appel à la boîte par requête ; son échec ne fait jamais échouer la route :
+ * la page relira les blocs à sa relecture de secours.
+ */
+export async function aviserFinday(env: Bindings, utilisateurId: string, avis: AvisFinday): Promise<void> {
+  try {
+    await env.BOITE.get(env.BOITE.idFromName(utilisateurId)).signalerFinday(avis);
+  } catch (erreur) {
+    console.warn("avis Finday non transmis", erreur instanceof Error ? erreur.name : "inconnu");
+  }
 }
 
 /** Tâche planifiée : les commandes sans réponse depuis 24 h expirent ; les anciennes sont oubliées après 30 jours. */

@@ -31,7 +31,15 @@ export interface Attache {
   sessionId: string;
   utilisateurId: string;
   expire: number;
+  /** Connexion « Finday seul » (docs/FINDAY.md §15) : avis Finday uniquement. */
+  finday?: boolean;
 }
+
+/** Étiquette des connexions « Finday seul », pour les retrouver sans relire chaque attache. */
+const ETIQUETTE_FINDAY = "finday-seul";
+
+/** Ce que la boîte diffuse aux connexions Finday seul : jamais rangé dans le journal. */
+export type AvisFinday = Extract<MessageServeur, { t: "finday_bloc" | "finday_commande" }>;
 
 type SansSeq<T> = T extends unknown ? Omit<T, "seq"> : never;
 export type NouvelleEntree = SansSeq<Entree>;
@@ -121,9 +129,12 @@ export class Boite extends DurableObject<Bindings> {
       expire: Number(requete.headers.get("X-UniChat-Expire") ?? "0"),
     };
     if (!attache.sessionId || !attache.utilisateurId) return new Response("Session absente.", { status: 400 });
+    // Page Finday : elle ne lit que les avis de synchronisation. Elle ne doit ni retenir le journal
+    // (le serveur garderait des messages pour un appareil qui ne les prendra jamais) ni compter comme présence.
+    if (new URL(requete.url).searchParams.get("finday") === "1") attache.finday = true;
     const { 0: client, 1: serveur } = new WebSocketPair();
     // Étiquette = session : on retrouve les connexions d'un appareil pour les fermer.
-    this.ctx.acceptWebSocket(serveur, [attache.sessionId]);
+    this.ctx.acceptWebSocket(serveur, attache.finday ? [attache.sessionId, ETIQUETTE_FINDAY] : [attache.sessionId]);
     serveur.serializeAttachment(attache);
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -134,6 +145,8 @@ export class Boite extends DurableObject<Bindings> {
       ws.close(FERMETURE_SESSION, "Session expirée");
       return;
     }
+    // Rien à traiter : ni bonjour (pas de journal), ni envoi. Le maintien de connexion est répondu sans réveil.
+    if (attache.finday) return;
     let brut: unknown;
     try {
       brut = JSON.parse(typeof donnees === "string" ? donnees : new TextDecoder().decode(donnees));
@@ -160,11 +173,11 @@ export class Boite extends DurableObject<Bindings> {
     } catch {
       // Déjà fermée.
     }
-    if (this.ctx.getWebSockets().every((autre) => autre === ws)) this.noterVu(Date.now());
+    if (this.connexionsPleines().every((autre) => autre === ws)) this.noterVu(Date.now());
   }
 
   override async webSocketError(ws: WebSocket): Promise<void> {
-    if (this.ctx.getWebSockets().every((autre) => autre === ws)) this.noterVu(Date.now());
+    if (this.connexionsPleines().every((autre) => autre === ws)) this.noterVu(Date.now());
   }
 
   private async traiter(ws: WebSocket, attache: Attache, m: MessageClient): Promise<void> {
@@ -644,9 +657,24 @@ export class Boite extends DurableObject<Bindings> {
   }
 
   async presence(): Promise<{ enLigne: boolean; vuLe: number | null }> {
-    const enLigne = this.ctx.getWebSockets().length > 0;
+    const enLigne = this.connexionsPleines().length > 0;
     const vu = this.sql.exec<{ valeur: string }>("SELECT valeur FROM etat WHERE cle = 'vu_le'").toArray()[0];
     return { enLigne, vuLe: vu ? Number(vu.valeur) : null };
+  }
+
+  /**
+   * Avis Finday (bloc déposé ou retiré, résultat d'une commande) aux seules
+   * connexions Finday seul. Éphémère : une page fermée relira les blocs à son retour.
+   */
+  async signalerFinday(avis: AvisFinday): Promise<void> {
+    const texte = JSON.stringify(avis);
+    for (const ws of this.ctx.getWebSockets(ETIQUETTE_FINDAY)) {
+      try {
+        ws.send(texte);
+      } catch {
+        // Fermée entre-temps.
+      }
+    }
   }
 
   /** Session fermée (déconnexion, révocation) : ses connexions sont coupées et elle ne retient plus le journal. */
@@ -743,9 +771,14 @@ export class Boite extends DurableObject<Bindings> {
     }
   }
 
+  /** Connexions d'appareils UniChat ou Finday : toutes sauf les pages Finday seul. */
+  private connexionsPleines(): WebSocket[] {
+    return this.ctx.getWebSockets().filter((ws) => !(ws.deserializeAttachment() as Attache | null)?.finday);
+  }
+
   private diffuser(m: MessageServeur): void {
     const texte = JSON.stringify(m);
-    for (const ws of this.ctx.getWebSockets()) {
+    for (const ws of this.connexionsPleines()) {
       try {
         ws.send(texte);
       } catch {

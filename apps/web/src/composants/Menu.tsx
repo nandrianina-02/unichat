@@ -3,7 +3,8 @@ import type { LucideIcon } from "lucide-react";
 import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { useSortie } from "./Apparition";
 
-export type ElementMenu = { icone: LucideIcon; libelle: string; action: () => void; danger?: boolean } | "separateur";
+/** `desactive` : l'action existe mais n'est pas possible ; le texte en donne la raison, affichée sous le libellé. */
+export type ElementMenu = { icone: LucideIcon; libelle: string; action: () => void; danger?: boolean; desactive?: string } | "separateur";
 
 /** Menu ancré à son bouton : pictogramme et libellé, groupes séparés par un filet. */
 export function Menu({
@@ -29,16 +30,27 @@ export function Menu({
             key={element.libelle}
             role="menuitem"
             type="button"
+            disabled={element.desactive !== undefined}
+            aria-disabled={element.desactive !== undefined}
+            title={element.desactive}
             onClick={() => {
               onChoix();
               element.action();
             }}
             className={clsx(
-              "flex w-full items-center gap-3 px-5 py-2.5 text-left text-sm hover:bg-survol",
-              element.danger ? "text-danger" : "text-texte",
+              "flex w-full items-center gap-3 px-5 py-2.5 text-left text-sm hover:bg-survol disabled:cursor-not-allowed disabled:hover:bg-transparent",
+              element.desactive !== undefined ? "text-texte-2" : element.danger ? "text-danger" : "text-texte",
             )}
           >
-            <element.icone size={18} className={element.danger ? "text-danger" : "text-texte-2"} /> {element.libelle}
+            <element.icone size={18} className={clsx("shrink-0", element.danger && element.desactive === undefined ? "text-danger" : "text-texte-2")} />
+            {element.desactive !== undefined ? (
+              <span className="min-w-0">
+                <span className="block">{element.libelle}</span>
+                <span className="block text-[12px] leading-snug text-texte-2">{element.desactive}</span>
+              </span>
+            ) : (
+              element.libelle
+            )}
           </button>
         ),
       )}

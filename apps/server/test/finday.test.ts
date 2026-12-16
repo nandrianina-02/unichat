@@ -9,6 +9,7 @@ import {
   type AppareilFindayAdmin,
   type AnnonceFindayAdmin,
   type ConfigFinday,
+  type MessageServeur,
   type Moi,
   type ReponseAnnoncesFinday,
   type SuiviCommandeFinday,
@@ -486,5 +487,78 @@ describe("Finday : commandes d'envoi", () => {
     const { r } = await nouvelle(ana);
     expect(r.status).toBe(503);
     expect((await json<{ erreur: string }>(r)).erreur).toBe("finday_sync_coupee");
+  });
+});
+
+describe("Finday : avis temps réel et motif d'échec", () => {
+  const depot = (p: { appareil: { appel: (c: string, i?: RequestInit & { json?: unknown }) => Promise<Response> } }, chemin: string, donnees = BASE64) =>
+    p.appareil.appel(`/api/finday/sync/${chemin}`, { method: "PUT", json: { donnees } });
+  const nouvelle = (p: { appareil: { appel: (c: string, i?: RequestInit & { json?: unknown }) => Promise<Response> } }, id = crypto.randomUUID()) =>
+    p.appareil.appel("/api/finday/commandes", { method: "POST", json: { id, donnees: BASE64 } }).then((r) => ({ r, id }));
+  const estBloc = (m: MessageServeur): m is Extract<MessageServeur, { t: "finday_bloc" }> => m.t === "finday_bloc";
+  const estCommande = (m: MessageServeur): m is Extract<MessageServeur, { t: "finday_commande" }> => m.t === "finday_commande";
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  async function pageFinday(p: { appareil: Awaited<ReturnType<Contexte["connecter"]>> }) {
+    const c = await p.appareil.tempsReel(undefined, "/api/temps-reel?finday=1");
+    if (c.refus !== null) throw new Error(`connexion refusée : ${c.refus}`);
+    return c;
+  }
+
+  it("avise la page Finday d'un bloc déposé, retiré, puis de l'effacement complet ; pas d'avis sans changement", async () => {
+    const { ana } = await equipe();
+    const page = await pageFinday(ana);
+    await depot(ana, "sms/index");
+    const depose = await page.attendre(estBloc);
+    expect(depose).toMatchObject({ type: "sms", bloc: "index" });
+    expect(depose.majLe).toBeGreaterThan(0);
+
+    // Même contenu : aucun avis.
+    await depot(ana, "sms/index");
+    await pause(150);
+    expect(page.recus.filter(estBloc)).toHaveLength(1);
+
+    await ana.appareil.appel("/api/finday/sync/sms/index", { method: "DELETE" });
+    await page.attendre((m): m is Extract<MessageServeur, { t: "finday_bloc" }> => estBloc(m) && m.majLe === null && m.bloc === "index");
+    await ana.appareil.appel("/api/finday/sync", { method: "DELETE" });
+    await page.attendre((m): m is Extract<MessageServeur, { t: "finday_bloc" }> => estBloc(m) && m.type === null && m.bloc === null);
+    // Le contenu des blocs ne voyage jamais dans un avis.
+    expect(JSON.stringify(page.recus)).not.toContain(BASE64);
+  });
+
+  it("la connexion Finday seul ne reçoit ni le journal ni les avis des autres comptes ; une connexion pleine ne reçoit pas les avis", async () => {
+    const { ana, bob } = await equipe();
+    const page = await pageFinday(ana);
+    const pleine = await ana.appareil.tempsReel();
+    if (pleine.refus !== null) throw new Error("connexion refusée");
+    pleine.envoyer({ t: "bonjour", depuis: null });
+    await pleine.attendre((m): m is Extract<MessageServeur, { t: "lot" }> => m.t === "lot");
+    page.envoyer({ t: "bonjour", depuis: null });
+    await depot(bob, "sms/index");
+    await depot(ana, "appels/202412");
+    await page.attendre(estBloc);
+    await pause(150);
+    expect(page.recus.every((m) => m.t === "finday_bloc")).toBe(true);
+    expect(page.recus).toHaveLength(1);
+    expect(pleine.recus.some((m) => m.t.startsWith("finday_"))).toBe(false);
+  });
+
+  it("rend le motif d'un échec, l'annonce à la page, et refuse un motif inconnu ou accolé à une réussite", async () => {
+    const { ana } = await equipe();
+    const page = await pageFinday(ana);
+    const { id } = await nouvelle(ana);
+    expect((await ana.appareil.appel(`/api/finday/commandes/${id}`, { method: "POST", json: { etat: "echec", motif: "inconnu" } })).status).toBe(400);
+    expect((await ana.appareil.appel(`/api/finday/commandes/${id}`, { method: "POST", json: { etat: "faite", motif: "role" } })).status).toBe(400);
+    expect((await ana.appareil.appel(`/api/finday/commandes/${id}`, { method: "POST", json: { etat: "echec", motif: "role" } })).status).toBe(204);
+    const suivi = await json<SuiviCommandeFinday>(await ana.appareil.appel(`/api/finday/commandes/${id}`));
+    expect(suivi).toMatchObject({ etat: "echec", motif: "role" });
+    expect(await page.attendre(estCommande)).toMatchObject({ id, etat: "echec", motif: "role" });
+
+    // Ancien Finday : résultat sans motif, toujours accepté.
+    const autre = await nouvelle(ana);
+    expect((await ana.appareil.appel(`/api/finday/commandes/${autre.id}`, { method: "POST", json: { etat: "faite" } })).status).toBe(204);
+    const fait = await page.attendre((m): m is Extract<MessageServeur, { t: "finday_commande" }> => estCommande(m) && m.id === autre.id);
+    expect(fait.motif).toBeUndefined();
+    expect((await json<SuiviCommandeFinday>(await ana.appareil.appel(`/api/finday/commandes/${autre.id}`))).motif).toBeNull();
   });
 });

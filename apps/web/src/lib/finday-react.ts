@@ -1,8 +1,17 @@
-import type { ConfigFinday } from "@unichat/shared";
+import type { ConfigFinday, TypeSyncFinday } from "@unichat/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { useCompte } from "./compte";
-import { DepotFinday, messageFinday } from "./finday";
+import {
+  DepotFinday,
+  estSyncCoupee,
+  messageFinday,
+  phraseEchec,
+  suivreCommande,
+  type ActionFinday,
+  type ConversationSms,
+  type ResultatCommande,
+} from "./finday";
 import { useMessagerie } from "./messagerie-react";
 
 export type EtatFinday =
@@ -37,6 +46,13 @@ export function useFinday(actif: boolean): EtatFinday {
     };
   }, [actif, chiffrement, messagerie]);
 
+  // Avis temps réel (docs/FINDAY.md §15) tant que l'espace est ouvert.
+  useEffect(() => {
+    if (!actif || !depot) return;
+    depot.demarrer();
+    return () => depot.arreter();
+  }, [actif, depot]);
+
   const majConfig = useCallback(() => {
     api.finday.config().then(setConfig, () => {});
   }, []);
@@ -50,23 +66,45 @@ export function useFinday(actif: boolean): EtatFinday {
   return { statut: "pret", depot, config, majConfig };
 }
 
+/** Avec la connexion temps réel ouverte, la relecture n'est plus qu'un filet de sécurité. */
+const SECOURS_CONNECTE = 120_000;
+
 /**
- * Charge des données de Finday et les rafraîchit tant que la page est visible :
- * le téléphone synchronise de son côté, il n'y a pas de notification vers le
- * web. Les blocs inchangés ne sont pas retéléchargés (voir DepotFinday).
+ * Charge des données de Finday et les tient à jour. Le serveur signale chaque
+ * bloc déposé par le téléphone (docs/FINDAY.md §15) : un avis concernant l'un
+ * des `types` relit aussitôt ; une relecture périodique reste en secours,
+ * espacée à 2 min tant que la connexion temps réel est ouverte. Les blocs
+ * inchangés ne sont pas retéléchargés (voir DepotFinday).
  */
-export function useDonneesFinday<T>(charger: () => Promise<T>, cle: string, delai = 30_000) {
+export function useDonneesFinday<T>(
+  charger: () => Promise<T>,
+  cle: string,
+  delai = 30_000,
+  suivre?: { depot: DepotFinday; types: readonly TypeSyncFinday[] },
+) {
   const { sessionPerdue } = useCompte();
   const [donnees, setDonnees] = useState<T | null>(null);
   const [erreur, setErreur] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
   const chargerRef = useRef(charger);
   chargerRef.current = charger;
+  const depot = suivre?.depot;
+  const types = suivre?.types.join(",") ?? "";
 
   useEffect(() => {
     let actif = true;
     let minuterie: ReturnType<typeof setTimeout> | undefined;
+    let enCours = false;
+    let encore = false;
+    const attente = () => (depot?.connecte ? Math.max(delai, SECOURS_CONNECTE) : delai);
     const lancer = () => {
+      if (enCours) {
+        // Un avis arrivé pendant une lecture : une seconde lecture suit, pas deux en parallèle.
+        encore = true;
+        return;
+      }
+      enCours = true;
+      clearTimeout(minuterie);
       chargerRef.current().then(
         (d) => {
           if (!actif) return;
@@ -75,21 +113,81 @@ export function useDonneesFinday<T>(charger: () => Promise<T>, cle: string, dela
         },
         (e) => actif && !sessionPerdue(e) && setErreur(messageFinday(e)),
       ).finally(() => {
-        if (actif && delai > 0) minuterie = setTimeout(suite, delai);
+        enCours = false;
+        if (!actif) return;
+        if (encore) {
+          encore = false;
+          lancer();
+          return;
+        }
+        if (delai > 0) minuterie = setTimeout(suite, attente());
       });
     };
     // Page cachée : on attend son retour au premier plan plutôt que d'interroger pour rien.
     const suite = () => {
-      if (document.hidden) minuterie = setTimeout(suite, delai);
+      if (document.hidden) minuterie = setTimeout(suite, attente());
       else lancer();
     };
+    const suivis = new Set(types ? types.split(",") : []);
+    const desabonner = depot?.ecouter((changement) => {
+      // « local » : effet d'une action affiché ou retiré, qui ne touche que les conversations, les messages et les appels.
+      const local = changement.has("local") && (suivis.has("sms") || suivis.has("appels"));
+      if (local || [...changement].some((t) => suivis.has(t))) lancer();
+    });
     lancer();
     return () => {
       actif = false;
       clearTimeout(minuterie);
+      desabonner?.();
     };
-  }, [cle, version, delai, sessionPerdue]);
+  }, [cle, version, delai, sessionPerdue, depot, types]);
 
   const recharger = useCallback(() => setVersion((v) => v + 1), []);
   return { donnees, erreur, recharger };
+}
+
+/** Phrase affichée après une action, selon son issue ; null : rien à dire. */
+function phraseIssue(action: ActionFinday, etat: ResultatCommande, motif: Parameters<typeof phraseEchec>[1]): { texte: string; erreur: boolean } | null {
+  if (etat === "faite") return action.type === "appeler" ? { texte: "Appel lancé sur le téléphone.", erreur: false } : null;
+  if (etat === "echec") return { texte: phraseEchec(action.type, motif), erreur: true };
+  if (etat === "expiree" || etat === "injoignable") return { texte: "Le téléphone n'a pas répondu : l'action n'a pas été faite.", erreur: true };
+  return null;
+}
+
+/**
+ * Actions à distance (docs/FINDAY.md §15) : l'effet est affiché aussitôt par le
+ * dépôt, la commande part chiffrée, puis l'issue rapportée par le téléphone
+ * confirme l'effet ou l'annule avec une phrase qui dit pourquoi.
+ */
+export function useActionsFinday(depot: DepotFinday, majConfig?: () => void) {
+  const [avis, setAvis] = useState<{ texte: string; erreur: boolean } | null>(null);
+  const suivis = useRef(new AbortController());
+  useEffect(() => {
+    const suivi = suivis.current;
+    return () => suivi.abort();
+  }, []);
+
+  const agir = useCallback(
+    async (action: ActionFinday, conversation?: ConversationSms): Promise<boolean> => {
+      setAvis(null);
+      let id: string;
+      try {
+        ({ id } = await depot.agir(action, conversation));
+      } catch (e) {
+        if (estSyncCoupee(e)) majConfig?.();
+        setAvis({ texte: estSyncCoupee(e) ? "Synchronisation suspendue par l'administration : action impossible pour le moment." : messageFinday(e), erreur: true });
+        return false;
+      }
+      void suivreCommande(depot, id, suivis.current.signal).then(({ etat, motif }) => {
+        if (etat === "attente") return;
+        depot.conclure(id, etat);
+        setAvis(phraseIssue(action, etat, motif));
+      });
+      return true;
+    },
+    [depot, majConfig],
+  );
+
+  const effacerAvis = useCallback(() => setAvis(null), []);
+  return { agir, avis, effacerAvis };
 }
