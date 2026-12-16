@@ -146,9 +146,21 @@ export function useDonneesFinday<T>(
   return { donnees, erreur, recharger };
 }
 
+/** Avis montré après une action : `appel` choisit le pictogramme d'un appel lancé. */
+export interface AvisFinday {
+  texte: string;
+  erreur: boolean;
+  appel?: boolean;
+}
+
 /** Phrase affichée après une action, selon son issue ; null : rien à dire. */
-function phraseIssue(action: ActionFinday, etat: ResultatCommande, motif: Parameters<typeof phraseEchec>[1]): { texte: string; erreur: boolean } | null {
-  if (etat === "faite") return action.type === "appeler" ? { texte: "Appel lancé sur le téléphone.", erreur: false } : null;
+function phraseIssue(action: ActionFinday, etat: ResultatCommande, motif: Parameters<typeof phraseEchec>[1]): AvisFinday | null {
+  if (etat === "faite") {
+    if (action.type === "appeler") return { texte: "Appel lancé sur le téléphone.", erreur: false, appel: true };
+    if (action.type === "programmer") return { texte: "SMS programmé sur le téléphone.", erreur: false };
+    if (action.type === "envoyer_programme") return { texte: "Le téléphone envoie le SMS programmé.", erreur: false };
+    return null;
+  }
   if (etat === "echec") return { texte: phraseEchec(action.type, motif), erreur: true };
   if (etat === "expiree" || etat === "injoignable") return { texte: "Le téléphone n'a pas répondu : l'action n'a pas été faite.", erreur: true };
   return null;
@@ -160,7 +172,7 @@ function phraseIssue(action: ActionFinday, etat: ResultatCommande, motif: Parame
  * confirme l'effet ou l'annule avec une phrase qui dit pourquoi.
  */
 export function useActionsFinday(depot: DepotFinday, majConfig?: () => void) {
-  const [avis, setAvis] = useState<{ texte: string; erreur: boolean } | null>(null);
+  const [avis, setAvis] = useState<AvisFinday | null>(null);
   const suivis = useRef(new AbortController());
   useEffect(() => {
     const suivi = suivis.current;

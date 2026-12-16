@@ -6,7 +6,11 @@ import {
   Ban,
   Bell,
   BellOff,
+  BellRing,
+  CalendarClock,
+  CalendarX2,
   ChevronDown,
+  CircleCheck,
   CircleMinus,
   Link2,
   Lock,
@@ -18,15 +22,17 @@ import {
   PhoneMissed,
   PhoneOff,
   PhoneOutgoing,
+  Pencil,
   Pin,
   PinOff,
   RefreshCw,
   Search,
-  SendHorizontal,
+  Send,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
   SquarePen,
+  TextSearch,
   Trash2,
   TriangleAlert,
   User,
@@ -34,7 +40,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { Anime, Apparition } from "../composants/Apparition";
 import { BoutonIcone } from "../composants/BoutonIcone";
 import { Dialogue } from "../composants/Dialogue";
@@ -45,7 +51,12 @@ import { dateListe, dureeCourte, heureCourte, jourMessage } from "../lib/format"
 import {
   SYNC_ANCIENNE,
   adresseDestinataire,
+  depuisChampDate,
   disponibilite,
+  erreurProgrammation,
+  memesAdresses,
+  sansAccents,
+  versChampDate,
   estNouvelleConversation,
   chercherContacts,
   ilYa,
@@ -55,17 +66,22 @@ import {
   nomConversation,
   libelleMois,
   initiale,
+  messageFinday,
   photoAdresses,
   type ActionFinday,
   type AppelFinday,
   type CapacitesFinday,
+  type CibleMessage,
   type ConversationSms,
   type GroupeMois,
   type Noms,
   type Photos,
+  type ProgrammeFinday,
+  type ResultatRecherche,
   type SimFinday,
   type TypeActionFinday,
 } from "../lib/finday";
+import { useNotificationsFinday } from "../lib/finday-notifications";
 import { useActionsFinday, useDonneesFinday, type EtatFinday } from "../lib/finday-react";
 
 type Pret = Extract<EtatFinday, { statut: "pret" }>;
@@ -74,7 +90,8 @@ interface Props {
   finday: EtatFinday;
   /** Conversation ouverte dans la zone principale. */
   selection: string | null;
-  onOuvrir: (conversation: ConversationSms) => void;
+  /** `cible` : message à montrer (résultat de recherche). */
+  onOuvrir: (conversation: ConversationSms, cible?: CibleMessage) => void;
   /** Retour aux discussions UniChat (seule sortie sur téléphone, où la barre d'icônes est masquée). Absent sur la page « Finday web ». */
   onDiscussions?: () => void;
   /** Remplace le pictogramme de l'en-tête (page « Finday web » : logo et déconnexion). */
@@ -98,7 +115,7 @@ function CadreListe({ onDiscussions, entete, children }: { onDiscussions?: () =>
   );
 }
 
-function EnteteListe({ onDiscussions, entete }: { onDiscussions?: () => void; entete?: ReactNode }) {
+function EnteteListe({ onDiscussions, entete, outils }: { onDiscussions?: () => void; entete?: ReactNode; outils?: ReactNode }) {
   return (
     <header className="flex h-[60px] shrink-0 items-center gap-1 pr-3 pl-2 md:pl-5">
       {onDiscussions && (
@@ -107,6 +124,7 @@ function EnteteListe({ onDiscussions, entete }: { onDiscussions?: () => void; en
         </BoutonIcone>
       )}
       <h1 className={clsx("flex-1 text-[22px] font-bold text-texte", onDiscussions ? "pl-1 md:pl-0" : "pl-0")}>Finday</h1>
+      {outils}
       {entete ?? <Smartphone size={20} className="mr-2 text-texte-2" aria-hidden="true" />}
     </header>
   );
@@ -117,10 +135,31 @@ function ListePrete({ finday, selection, onOuvrir, onDiscussions, entete }: Omit
   const actions = useActionsFinday(finday.depot, finday.majConfig);
   const [recherche, setRecherche] = useState("");
   const [nouveau, setNouveau] = useState(false);
+  const notifications = useNotificationsFinday(finday.depot, selection, (c) => {
+    setNouveau(false);
+    setOnglet("messages");
+    onOuvrir(c);
+  });
 
   return (
     <div className="flex h-full flex-col">
-      <EnteteListe onDiscussions={onDiscussions} entete={entete} />
+      <EnteteListe
+        onDiscussions={onDiscussions}
+        entete={entete}
+        outils={
+          notifications.possibles && (
+            <BoutonIcone
+              libelle={notifications.actives ? "Notifications du navigateur activées : cliquer pour les couper" : "Recevoir une notification pour chaque SMS et appel manqué"}
+              onClick={() => void notifications.basculer()}
+              aria-pressed={notifications.actives}
+              className={clsx(notifications.actives && "text-primaire-texte")}
+            >
+              {notifications.actives ? <BellRing size={20} /> : <BellOff size={20} />}
+            </BoutonIcone>
+          )
+        }
+      />
+      <AvisAction avis={notifications.refus ? { texte: notifications.refus, erreur: true } : null} onFermer={notifications.effacerRefus} />
 
       {nouveau ? (
         <NouveauSms
@@ -141,7 +180,7 @@ function ListePrete({ finday, selection, onOuvrir, onDiscussions, entete }: Omit
               <input
                 value={recherche}
                 onChange={(e) => setRecherche(e.target.value)}
-                placeholder={onglet === "messages" ? "Rechercher une conversation" : "Rechercher un appel"}
+                placeholder={onglet === "messages" ? "Rechercher dans les SMS et les contacts" : "Rechercher un appel"}
                 className="min-w-0 flex-1 bg-transparent text-[15px] text-texte outline-none placeholder:text-texte-2"
               />
               {recherche && (
@@ -211,7 +250,7 @@ function ListePrete({ finday, selection, onOuvrir, onDiscussions, entete }: Omit
 type Agir = (action: ActionFinday, conversation?: ConversationSms) => Promise<boolean>;
 
 /** Issue d'une action à distance : échec expliqué, ou confirmation quand elle n'a pas d'effet visible ici (appel lancé). */
-export function AvisAction({ avis, onFermer, className }: { avis: { texte: string; erreur: boolean } | null; onFermer: () => void; className?: string }) {
+export function AvisAction({ avis, onFermer, className }: { avis: { texte: string; erreur: boolean; appel?: boolean } | null; onFermer: () => void; className?: string }) {
   return (
     <Apparition>
       {avis && (
@@ -220,7 +259,13 @@ export function AvisAction({ avis, onFermer, className }: { avis: { texte: strin
           role={avis.erreur ? "alert" : "status"}
           className={clsx("mx-3 mb-2 flex items-start gap-3 rounded-lg px-4 py-2.5 text-[13px] leading-snug", avis.erreur ? "bg-danger-doux text-danger" : "bg-entete text-texte-2", className)}
         >
-          {avis.erreur ? <TriangleAlert size={16} className="mt-px shrink-0" aria-hidden="true" /> : <Phone size={16} className="mt-px shrink-0" aria-hidden="true" />}
+          {avis.erreur ? (
+            <TriangleAlert size={16} className="mt-px shrink-0" aria-hidden="true" />
+          ) : avis.appel ? (
+            <Phone size={16} className="mt-px shrink-0" aria-hidden="true" />
+          ) : (
+            <CircleCheck size={16} className="mt-px shrink-0" aria-hidden="true" />
+          )}
           <span className="min-w-0 flex-1">{avis.texte}</span>
           <button type="button" onClick={onFermer} aria-label="Fermer l'avis" className="shrink-0 opacity-70 hover:opacity-100">
             <X size={16} />
@@ -322,30 +367,68 @@ function EtatTelephone({ finday }: { finday: Pret }) {
 }
 
 /**
- * Saisie du destinataire d'un nouveau SMS : un numéro, ou un nom parmi les
- * contacts synchronisés. Si la conversation existe déjà, on ouvre celle-là
- * plutôt qu'un brouillon qui doublonnerait l'index.
+ * Destinataires d'un nouveau SMS : des contacts synchronisés (propositions à la
+ * saisie) ou des numéros saisis, dix au plus. Si une conversation avec les mêmes
+ * correspondants existe, on l'ouvre plutôt qu'un brouillon qui doublonnerait
+ * l'index ; l'envoi, immédiat ou programmé, se fait ensuite depuis le fil.
  */
 function NouveauSms({ finday, onAnnuler, onOuvrir }: { finday: Pret; onAnnuler: () => void; onOuvrir: (c: ConversationSms) => void }) {
   const { depot } = finday;
   const contacts = useDonneesFinday(() => depot.contacts(), "contacts", 120_000, { depot, types: ["contacts"] });
   const conversations = useDonneesFinday(() => depot.conversations(), "conversations", 30_000, { depot, types: ["sms"] });
   const [saisie, setSaisie] = useState("");
+  const [choisis, setChoisis] = useState<string[]>([]);
   const [erreur, setErreur] = useState<string | null>(null);
   const photos = useDonneesFinday(() => depot.photos(), "photos", 300_000, { depot, types: ["photos"] });
   const noms: Noms = contacts.donnees ?? AUCUN_NOM;
-  const propositions = useMemo(() => chercherContacts(noms, saisie), [noms, saisie]);
+  const propositions = useMemo(() => chercherContacts(noms, saisie, 8).filter((p) => !choisis.includes(p.adresse)), [noms, saisie, choisis]);
+  const champ = useRef<HTMLInputElement>(null);
 
-  function choisir(adresse: string) {
-    const existante = conversations.donnees?.find((c) => c.a.length === 1 && c.a[0] === adresse);
-    onOuvrir(existante ?? nouvelleConversation(adresse));
+  function ajouter(adresse: string): string[] | null {
+    if (choisis.includes(adresse)) return choisis;
+    if (choisis.length >= DESTINATAIRES_MAX) {
+      setErreur(`${DESTINATAIRES_MAX} destinataires au plus.`);
+      return null;
+    }
+    const liste = [...choisis, adresse];
+    setChoisis(liste);
+    setSaisie("");
+    setErreur(null);
+    champ.current?.focus();
+    return liste;
   }
 
-  function valider(e?: FormEvent) {
-    e?.preventDefault();
+  /** Ajoute le numéro saisi, s'il y en a un ; rend la liste à jour, ou null si la saisie est refusée. */
+  function ajouterSaisie(): string[] | null {
+    if (!saisie.trim()) return choisis;
     const r = adresseDestinataire(saisie);
-    if ("erreur" in r) setErreur(r.erreur);
-    else choisir(r.adresse);
+    if ("erreur" in r) {
+      setErreur(r.erreur);
+      return null;
+    }
+    return ajouter(r.adresse);
+  }
+
+  function ecrire() {
+    const liste = ajouterSaisie();
+    if (!liste) return;
+    if (liste.length === 0) {
+      setErreur("Saisissez un numéro ou choisissez un contact.");
+      return;
+    }
+    const existante = conversations.donnees?.find((c) => memesAdresses(c.a, liste));
+    onOuvrir(existante ?? nouvelleConversation(liste));
+  }
+
+  function valider(e: FormEvent) {
+    e.preventDefault();
+    // Entrée sur un champ vide : les destinataires sont choisis, on passe au message.
+    if (!saisie.trim()) ecrire();
+    else ajouterSaisie();
+  }
+
+  function touche(e: KeyboardEvent<HTMLInputElement>) {
+    if (e.key === "Backspace" && !saisie && choisis.length > 0) setChoisis(choisis.slice(0, -1));
   }
 
   return (
@@ -354,32 +437,54 @@ function NouveauSms({ finday, onAnnuler, onOuvrir }: { finday: Pret; onAnnuler: 
         <BoutonIcone libelle="Annuler le nouveau SMS" onClick={onAnnuler}>
           <ArrowLeft size={22} />
         </BoutonIcone>
-        <h2 className="pl-1 text-[17px] text-texte">Nouveau SMS</h2>
+        <h2 className="flex-1 pl-1 text-[17px] text-texte">Nouveau SMS</h2>
+        <button
+          type="button"
+          onClick={ecrire}
+          disabled={choisis.length === 0 && !saisie.trim()}
+          className="flex items-center gap-2 rounded-full bg-primaire px-4 py-1.5 text-sm font-medium text-sur-primaire transition-colors hover:bg-primaire-fort disabled:opacity-40"
+        >
+          <SquarePen size={16} aria-hidden="true" /> Écrire
+        </button>
       </div>
       <form onSubmit={valider} className="px-3 pb-2">
-        <label className="flex h-11 items-center gap-3 rounded-lg bg-champ px-3 focus-within:ring-2 focus-within:ring-primaire/40">
+        <div className="flex min-h-11 flex-wrap items-center gap-1.5 rounded-lg bg-champ px-3 py-1.5 focus-within:ring-2 focus-within:ring-primaire/40">
           <span className="text-sm text-texte-2">À</span>
+          {choisis.map((a) => (
+            <span key={a} className="animate-fade flex max-w-full items-center gap-1 rounded-full bg-panneau py-0.5 pr-1 pl-2.5 text-[13.5px] text-texte ring-1 ring-bordure">
+              <span className="truncate">{nomAdresse(a, noms)}</span>
+              <button
+                type="button"
+                onClick={() => setChoisis(choisis.filter((x) => x !== a))}
+                aria-label={`Retirer ${nomAdresse(a, noms)}`}
+                className="flex size-5 shrink-0 items-center justify-center rounded-full text-texte-2 hover:bg-survol hover:text-texte"
+              >
+                <X size={14} />
+              </button>
+            </span>
+          ))}
           <input
+            ref={champ}
             autoFocus
             value={saisie}
             onChange={(e) => {
               setSaisie(e.target.value);
               setErreur(null);
             }}
-            inputMode="tel"
-            placeholder="Numéro ou nom d'un contact"
+            onKeyDown={touche}
+            placeholder={choisis.length === 0 ? "Numéro ou nom d'un contact" : "Ajouter un destinataire"}
             aria-label="Destinataire"
             aria-invalid={erreur !== null}
-            className="min-w-0 flex-1 bg-transparent text-[15px] text-texte outline-none placeholder:text-texte-2"
+            className="h-8 min-w-[140px] flex-1 bg-transparent text-[15px] text-texte outline-none placeholder:text-texte-2"
           />
-          <button type="submit" aria-label="Écrire à ce numéro" title="Écrire à ce numéro" className="text-primaire-texte hover:text-texte">
-            <SendHorizontal size={20} />
-          </button>
-        </label>
+        </div>
         {erreur && (
           <p role="alert" className="animate-fade mt-2 text-[13px] text-danger">
             {erreur}
           </p>
+        )}
+        {!erreur && saisie.trim() === "" && choisis.length > 0 && (
+          <p className="animate-fade mt-2 text-[13px] text-texte-2">Ajoutez d'autres destinataires, ou choisissez Écrire.</p>
         )}
       </form>
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -387,8 +492,8 @@ function NouveauSms({ finday, onAnnuler, onOuvrir }: { finday: Pret; onAnnuler: 
           <button
             key={p.adresse}
             type="button"
-            onClick={() => choisir(p.adresse)}
-            className={clsx("flex w-full items-center gap-3.5 px-3 py-2.5 text-left transition-colors hover:bg-survol md:px-4", `animate-fade stagger-${i + 1}`)}
+            onClick={() => ajouter(p.adresse)}
+            className={clsx("flex w-full items-center gap-3.5 px-3 py-2.5 text-left transition-colors hover:bg-survol md:px-4", i < 6 && `animate-fade stagger-${i + 1}`)}
           >
             <Pastille groupe={false} taille={40} nom={p.nom} photo={photos.donnees?.get(p.adresse)} />
             <span className="min-w-0 flex-1">
@@ -397,7 +502,7 @@ function NouveauSms({ finday, onAnnuler, onOuvrir }: { finday: Pret; onAnnuler: 
             </span>
           </button>
         ))}
-        {saisie.trim() && propositions.length === 0 && <p className="animate-fade px-5 py-4 text-sm text-texte-2">Aucun contact correspondant : validez pour écrire à ce numéro.</p>}
+        {saisie.trim() && propositions.length === 0 && <p className="animate-fade px-5 py-4 text-sm text-texte-2">Aucun contact correspondant : validez pour ajouter ce numéro.</p>}
       </div>
     </div>
   );
@@ -453,11 +558,13 @@ export function AucuneDonnee({ className }: { className?: string }) {
 }
 
 const AUCUN_NOM: Noms = new Map();
+/** Destinataires d'un même SMS (§4). */
+const DESTINATAIRES_MAX = 10;
 const TOUS_LES_TYPES = ["sms", "appels", "contacts", "photos", "appareil"] as const;
 const AUCUNE_PHOTO: Photos = new Map();
 const normaliserTexte = (t: string) => t.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
 
-type Filtre = "conversations" | "archives" | "indesirables";
+type Filtre = "conversations" | "archives" | "indesirables" | "programmes";
 
 function Conversations({
   finday,
@@ -469,7 +576,7 @@ function Conversations({
   finday: Pret;
   recherche: string;
   selection: string | null;
-  onOuvrir: (c: ConversationSms) => void;
+  onOuvrir: (c: ConversationSms, cible?: CibleMessage) => void;
   agir: Agir;
 }) {
   const { depot } = finday;
@@ -477,6 +584,7 @@ function Conversations({
   const contacts = useDonneesFinday(() => depot.contacts(), "contacts", 120_000, { depot, types: ["contacts"] });
   const photos = useDonneesFinday(() => depot.photos(), "photos", 300_000, { depot, types: ["photos"] });
   const capacites = useDonneesFinday(() => depot.capacites(), "capacites", 300_000, { depot, types: ["appareil"] });
+  const programmes = useDonneesFinday(() => depot.programmes(), "programmes", 60_000, { depot, types: ["sms"] });
   const [filtre, setFiltre] = useState<Filtre>("conversations");
   const [suppression, setSuppression] = useState<ConversationSms | null>(null);
   const noms: Noms = contacts.donnees ?? AUCUN_NOM;
@@ -485,8 +593,10 @@ function Conversations({
   const toutes = conversations.donnees ?? [];
   const archives = toutes.filter((c) => c.ar && !c.sp).length;
   const indesirables = toutes.filter((c) => c.sp).length;
+  const nbProgrammes = programmes.donnees?.length ?? 0;
   // Le filtre choisi se vide (dernière conversation désarchivée) : retour à la liste principale.
-  const actif: Filtre = (filtre === "archives" && archives === 0) || (filtre === "indesirables" && indesirables === 0) ? "conversations" : filtre;
+  const actif: Filtre =
+    (filtre === "archives" && archives === 0) || (filtre === "indesirables" && indesirables === 0) || (filtre === "programmes" && nbProgrammes === 0) ? "conversations" : filtre;
 
   const texte = normaliserTexte(recherche.trim());
   const visibles = useMemo(
@@ -494,29 +604,42 @@ function Conversations({
       toutes
         .filter((c) => (actif === "indesirables" ? c.sp : actif === "archives" ? c.ar && !c.sp : !c.ar && !c.sp))
         .filter(
-          (c) => !texte || normaliserTexte(nomConversation(c.a, noms)).includes(texte) || c.a.some((a) => a.replace(/\s/g, "").includes(texte.replace(/\s/g, ""))),
+          (c) =>
+            !texte ||
+            normaliserTexte(nomConversation(c.a, noms)).includes(texte) ||
+            normaliserTexte(c.p).includes(texte) ||
+            c.a.some((a) => a.replace(/\s/g, "").includes(texte.replace(/\s/g, ""))),
         ),
     [toutes, actif, noms, texte],
   );
 
+  /** Ouvre la conversation de ces correspondants : celle de l'index si elle existe, sinon un brouillon. */
+  function ouvrirAdresses(adresses: string[]) {
+    onOuvrir(toutes.find((c) => memesAdresses(c.a, adresses)) ?? nouvelleConversation(adresses));
+  }
+
   if (!conversations.donnees) return conversations.erreur ? <p className="px-7 py-10 text-sm text-danger">{conversations.erreur}</p> : <Chargement />;
-  if (conversations.donnees.length === 0) return <AucuneDonnee />;
+  if (conversations.donnees.length === 0 && nbProgrammes === 0) return <AucuneDonnee />;
+
+  const lien = (cible: Filtre, Icone: LucideIcon, libelle: string, nombre: number) => (
+    <button
+      key={cible}
+      type="button"
+      onClick={() => setFiltre(cible)}
+      className="flex items-center gap-2 rounded-lg px-3 py-1.5 text-[14px] text-texte-2 transition-colors hover:bg-survol hover:text-texte"
+    >
+      <Icone size={16} aria-hidden="true" /> {libelle} <span className="text-[13px] text-primaire-texte">{nombre}</span>
+    </button>
+  );
 
   return (
     <>
       {actif === "conversations" ? (
-        (archives > 0 || indesirables > 0) && (
-          <div className="flex gap-1 px-3 pb-1">
-            {archives > 0 && (
-              <button type="button" onClick={() => setFiltre("archives")} className="flex items-center gap-2 rounded-lg px-3 py-1.5 text-[14px] text-texte-2 transition-colors hover:bg-survol hover:text-texte">
-                <Archive size={16} aria-hidden="true" /> Archives <span className="text-[13px] text-primaire-texte">{archives}</span>
-              </button>
-            )}
-            {indesirables > 0 && (
-              <button type="button" onClick={() => setFiltre("indesirables")} className="flex items-center gap-2 rounded-lg px-3 py-1.5 text-[14px] text-texte-2 transition-colors hover:bg-survol hover:text-texte">
-                <ShieldAlert size={16} aria-hidden="true" /> Indésirables <span className="text-[13px] text-primaire-texte">{indesirables}</span>
-              </button>
-            )}
+        (archives > 0 || indesirables > 0 || nbProgrammes > 0) && (
+          <div className="flex flex-wrap gap-1 px-3 pb-1">
+            {nbProgrammes > 0 && lien("programmes", CalendarClock, "Programmés", nbProgrammes)}
+            {archives > 0 && lien("archives", Archive, "Archives", archives)}
+            {indesirables > 0 && lien("indesirables", ShieldAlert, "Indésirables", indesirables)}
           </div>
         )
       ) : (
@@ -524,28 +647,47 @@ function Conversations({
           <BoutonIcone libelle="Retour aux conversations" onClick={() => setFiltre("conversations")}>
             <ArrowLeft size={20} />
           </BoutonIcone>
-          <h2 className="text-[15px] text-texte">{actif === "archives" ? "Archives" : "Indésirables"}</h2>
+          <h2 className="text-[15px] text-texte">{actif === "archives" ? "Archives" : actif === "indesirables" ? "Indésirables" : "SMS programmés"}</h2>
         </div>
       )}
-      {visibles.length === 0 && (
-        <p className="animate-fade px-7 py-10 text-center text-sm text-texte-2">{texte ? `Aucun résultat pour « ${recherche.trim()} ».` : "Aucune conversation ici."}</p>
+      {actif === "programmes" ? (
+        <ListeProgrammes programmes={programmes.donnees ?? []} noms={noms} photos={vignettes} capacites={capacites.donnees} agir={agir} onOuvrir={(p) => ouvrirAdresses(p.a)} />
+      ) : (
+        <>
+          {visibles.length === 0 && !texte && <p className="animate-fade px-7 py-10 text-center text-sm text-texte-2">Aucune conversation ici.</p>}
+          {visibles.map((c, i) => (
+            <LigneConversation
+              key={c.c}
+              conversation={c}
+              nom={nomConversation(c.a, noms)}
+              photo={photoAdresses(c.a, vignettes)}
+              selection={selection === c.c}
+              elements={elementsConversation(c, capacites.donnees, agir, () => setSuppression(c))}
+              onOuvrir={() => {
+                onOuvrir(c);
+                // Comme sur le téléphone : ouvrir la conversation la marque lue.
+                if (c.n > 0 && disponibilite(capacites.donnees, "lu") === "possible") void agir({ type: "lu", c: c.c, val: true }, c);
+              }}
+              className={clsx(i < 6 && `animate-fade stagger-${i + 1}`)}
+            />
+          ))}
+          {texte && (
+            <>
+              <ContactsTrouves recherche={recherche} noms={noms} photos={vignettes} conversations={visibles} onChoisir={(a) => ouvrirAdresses([a])} />
+              <RechercheMessages
+                key={texte}
+                finday={finday}
+                recherche={recherche}
+                conversations={toutes}
+                noms={noms}
+                photos={vignettes}
+                aucuneConversation={visibles.length === 0}
+                onOuvrir={onOuvrir}
+              />
+            </>
+          )}
+        </>
       )}
-      {visibles.map((c, i) => (
-        <LigneConversation
-          key={c.c}
-          conversation={c}
-          nom={nomConversation(c.a, noms)}
-          photo={photoAdresses(c.a, vignettes)}
-          selection={selection === c.c}
-          elements={elementsConversation(c, capacites.donnees, agir, () => setSuppression(c))}
-          onOuvrir={() => {
-            onOuvrir(c);
-            // Comme sur le téléphone : ouvrir la conversation la marque lue.
-            if (c.n > 0 && disponibilite(capacites.donnees, "lu") === "possible") void agir({ type: "lu", c: c.c, val: true }, c);
-          }}
-          className={clsx(i < 6 && `animate-fade stagger-${i + 1}`)}
-        />
-      ))}
       <Apparition>
         {suppression && (
           <ConfirmerSuppression
@@ -558,6 +700,413 @@ function Conversations({
         )}
       </Apparition>
     </>
+  );
+}
+
+/** Contacts dont le nom ou le numéro correspond, sans ceux déjà listés par leur conversation. */
+function ContactsTrouves({
+  recherche,
+  noms,
+  photos,
+  conversations,
+  onChoisir,
+}: {
+  recherche: string;
+  noms: Noms;
+  photos: Photos;
+  conversations: ConversationSms[];
+  onChoisir: (adresse: string) => void;
+}) {
+  const trouves = useMemo(
+    () => chercherContacts(noms, recherche, 12).filter((p) => !conversations.some((c) => c.a.length === 1 && c.a[0] === p.adresse)).slice(0, 6),
+    [noms, recherche, conversations],
+  );
+  if (trouves.length === 0) return null;
+  return (
+    <section className="animate-fade">
+      <h3 className="px-5 pt-3 pb-1 text-[13px] font-medium text-texte-2">Contacts</h3>
+      {trouves.map((p) => (
+        <button key={p.adresse} type="button" onClick={() => onChoisir(p.adresse)} className="flex w-full items-center gap-3.5 px-3 py-2 text-left transition-colors hover:bg-survol md:px-4">
+          <Pastille groupe={false} taille={40} nom={p.nom} photo={photos.get(p.adresse)} />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[15px] text-texte">{p.nom}</span>
+            <span className="block truncate text-[13px] text-texte-2">{formaterAdresse(p.adresse)}</span>
+          </span>
+        </button>
+      ))}
+    </section>
+  );
+}
+
+/** Extrait d'un message autour de ce qui a été trouvé, le passage trouvé mis en avant. */
+function Extrait({ texte, recherche }: { texte: string; recherche: string }) {
+  const cherche = sansAccents(recherche.trim());
+  const i = sansAccents(texte).indexOf(cherche);
+  if (i < 0) return <>{texte}</>;
+  const debut = Math.max(0, i - 30);
+  return (
+    <>
+      {debut > 0 && "…"}
+      {texte.slice(debut, i)}
+      <span className="font-medium text-texte">{texte.slice(i, i + cherche.length)}</span>
+      {texte.slice(i + cherche.length, i + cherche.length + 80)}
+    </>
+  );
+}
+
+/**
+ * Recherche dans le texte des messages, lancée à la demande : elle lit tous
+ * les blocs de messages du compte, ce qui peut prendre du temps la première fois.
+ */
+function RechercheMessages({
+  finday,
+  recherche,
+  conversations,
+  noms,
+  photos,
+  aucuneConversation,
+  onOuvrir,
+}: {
+  finday: Pret;
+  recherche: string;
+  conversations: ConversationSms[];
+  noms: Noms;
+  photos: Photos;
+  aucuneConversation: boolean;
+  onOuvrir: (c: ConversationSms, cible?: CibleMessage) => void;
+}) {
+  const [etat, setEtat] = useState<{ statut: "repos" } | { statut: "lecture"; part: number } | { statut: "fini"; resultats: ResultatRecherche[] } | { statut: "erreur"; texte: string }>({
+    statut: "repos",
+  });
+  const arret = useRef<AbortController | null>(null);
+  useEffect(() => () => arret.current?.abort(), []);
+
+  async function lancer() {
+    arret.current?.abort();
+    const controle = new AbortController();
+    arret.current = controle;
+    setEtat({ statut: "lecture", part: 0 });
+    try {
+      const resultats = await finday.depot.chercherMessages(recherche, (part) => !controle.signal.aborted && setEtat({ statut: "lecture", part }), controle.signal);
+      if (!controle.signal.aborted) setEtat({ statut: "fini", resultats });
+    } catch (e) {
+      if (!controle.signal.aborted) setEtat({ statut: "erreur", texte: messageFinday(e) });
+    }
+  }
+
+  if (etat.statut === "repos") {
+    return (
+      <div className="px-3 pt-2 pb-3">
+        {aucuneConversation && <p className="px-2 pb-2 text-sm text-texte-2">Aucune conversation ne correspond à « {recherche.trim()} ».</p>}
+        <button
+          type="button"
+          onClick={() => void lancer()}
+          className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[14.5px] text-primaire-texte transition-colors hover:bg-survol"
+        >
+          <TextSearch size={18} aria-hidden="true" />
+          <span className="min-w-0 truncate">Rechercher « {recherche.trim()} » dans les messages</span>
+        </button>
+      </div>
+    );
+  }
+  if (etat.statut === "lecture") {
+    return (
+      <div role="status" className="animate-fade px-5 py-4 text-[13px] text-texte-2">
+        <p className="flex items-center gap-2">
+          <LoaderCircle size={16} className="animate-spin" aria-hidden="true" /> Lecture des messages… {Math.round(etat.part * 100)} %
+        </p>
+        <div className="mt-2 h-1 overflow-hidden rounded-full bg-champ">
+          <div className="h-full bg-primaire transition-[width] duration-200" style={{ width: `${Math.round(etat.part * 100)}%` }} />
+        </div>
+      </div>
+    );
+  }
+  if (etat.statut === "erreur") return <p className="animate-fade px-5 py-4 text-sm text-danger">{etat.texte}</p>;
+
+  const resultats = etat.resultats.filter((r) => conversations.some((c) => c.c === r.c));
+  return (
+    <section className="animate-fade pb-2">
+      <h3 className="px-5 pt-3 pb-1 text-[13px] font-medium text-texte-2">
+        {resultats.length === 0 ? "Aucun message trouvé" : resultats.length === 1 ? "1 message" : `${resultats.length > 200 ? "Plus de 200" : resultats.length} messages`}
+      </h3>
+      {resultats.slice(0, 200).map((r) => {
+        const c = conversations.find((x) => x.c === r.c)!;
+        const nom = nomConversation(c.a, noms);
+        return (
+          <button
+            key={`${r.c}:${r.message.id}`}
+            type="button"
+            onClick={() => onOuvrir(c, { id: r.message.id, mois: r.mois })}
+            className="flex w-full items-start gap-3.5 px-3 py-2.5 text-left transition-colors hover:bg-survol md:px-4"
+          >
+            <Pastille groupe={c.a.length > 1} taille={40} nom={nom} photo={photoAdresses(c.a, photos)} />
+            <span className="min-w-0 flex-1">
+              <span className="flex items-baseline justify-between gap-3">
+                <span className="truncate text-[15px] text-texte">{nom}</span>
+                <time className="shrink-0 text-xs text-texte-2">{dateListe(r.message.d)}</time>
+              </span>
+              <span className="mt-0.5 line-clamp-2 text-[13.5px] leading-snug text-texte-2">
+                {r.message.b !== "r" && "Vous : "}
+                <Extrait texte={r.message.t} recherche={recherche} />
+              </span>
+            </span>
+          </button>
+        );
+      })}
+    </section>
+  );
+}
+
+/** « Le 12 décembre à 14:30 » : moment d'envoi d'un SMS programmé. */
+export function momentProgramme(q: number): string {
+  const jour = new Intl.DateTimeFormat("fr-FR", { weekday: "short", day: "numeric", month: "long", ...(new Date(q).getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}) }).format(
+    new Date(q),
+  );
+  return `${jour} à ${heureCourte(q)}`;
+}
+
+/** Actions sur un SMS programmé : modifier, envoyer maintenant, annuler, selon ce que sait faire le téléphone. */
+export function elementsProgramme(p: ProgrammeFinday, capacites: CapacitesFinday | null | undefined, agir: Agir, demander: (quoi: "modifier" | "annuler") => void): ElementMenu[] {
+  // Pas encore publié par le téléphone : il n'a pas d'identifiant à viser.
+  if (p.id.startsWith("attente:")) return [];
+  const elements = [
+    element(capacites, "modifier_programme", { icone: Pencil, libelle: "Modifier", action: () => demander("modifier") }),
+    element(capacites, "envoyer_programme", { icone: Send, libelle: "Envoyer maintenant", action: () => void agir({ type: "envoyer_programme", id: p.id }) }),
+    element(capacites, "annuler_programme", { icone: CalendarX2, libelle: "Annuler l'envoi", action: () => demander("annuler"), danger: true }),
+  ];
+  return elements.filter((e): e is ElementMenu => e !== null);
+}
+
+function ListeProgrammes({
+  programmes,
+  noms,
+  photos,
+  capacites,
+  agir,
+  onOuvrir,
+}: {
+  programmes: ProgrammeFinday[];
+  noms: Noms;
+  photos: Photos;
+  capacites: CapacitesFinday | null | undefined;
+  agir: Agir;
+  onOuvrir: (p: ProgrammeFinday) => void;
+}) {
+  const [demande, setDemande] = useState<{ quoi: "modifier" | "annuler"; programme: ProgrammeFinday } | null>(null);
+  return (
+    <>
+      {programmes.map((p, i) => (
+        <LigneProgramme
+          key={p.id}
+          programme={p}
+          nom={nomConversation(p.a, noms)}
+          photo={photoAdresses(p.a, photos)}
+          elements={elementsProgramme(p, capacites, agir, (quoi) => setDemande({ quoi, programme: p }))}
+          onOuvrir={() => onOuvrir(p)}
+          className={clsx(i < 6 && `animate-fade stagger-${i + 1}`)}
+        />
+      ))}
+      <ActionProgramme demande={demande} agir={agir} onFermer={() => setDemande(null)} />
+    </>
+  );
+}
+
+/** Dialogue de modification ou confirmation d'annulation d'un SMS programmé. */
+export function ActionProgramme({
+  demande,
+  agir,
+  onFermer,
+}: {
+  demande: { quoi: "modifier" | "annuler"; programme: ProgrammeFinday } | null;
+  agir: Agir;
+  onFermer: () => void;
+}) {
+  return (
+    <Apparition>
+      {demande?.quoi === "modifier" ? (
+        <DialogueProgramme
+          titre="Modifier le SMS programmé"
+          texte={demande.programme.t}
+          moment={demande.programme.q}
+          onValider={(t, q) => void agir({ type: "modifier_programme", id: demande.programme.id, t, q })}
+          onFermer={onFermer}
+        />
+      ) : demande?.quoi === "annuler" ? (
+        <Dialogue
+          titre="Annuler ce SMS programmé ?"
+          confirmer="Annuler l'envoi"
+          annuler="Garder"
+          danger
+          onConfirmer={() => {
+            onFermer();
+            void agir({ type: "annuler_programme", id: demande.programme.id });
+          }}
+          onFermer={onFermer}
+        >
+          Le téléphone n'enverra pas ce SMS, prévu {momentProgramme(demande.programme.q).toLowerCase()}.
+        </Dialogue>
+      ) : null}
+    </Apparition>
+  );
+}
+
+function LigneProgramme({
+  programme: p,
+  nom,
+  photo,
+  elements,
+  onOuvrir,
+  className,
+}: {
+  programme: ProgrammeFinday;
+  nom: string;
+  photo: string | undefined;
+  elements: ElementMenu[];
+  onOuvrir: () => void;
+  className?: string;
+}) {
+  const [menu, setMenu] = useState<"bas" | "haut" | null>(null);
+  const cadre = useRef<HTMLDivElement>(null);
+  useFermetureExterieure(menu !== null, cadre, () => setMenu(null));
+  function ouvrirMenu() {
+    if (elements.length === 0) return;
+    const r = cadre.current?.getBoundingClientRect();
+    setMenu(r && r.bottom > window.innerHeight - 220 ? "haut" : "bas");
+  }
+  const appui = useAppuiLong(ouvrirMenu, elements.length > 0);
+  const enAttente = p.id.startsWith("attente:");
+  return (
+    <div
+      ref={cadre}
+      role="button"
+      tabIndex={0}
+      {...appui.gestionnaires}
+      onClick={() => {
+        if (appui.declenche.current) {
+          appui.declenche.current = false;
+          return;
+        }
+        onOuvrir();
+      }}
+      onKeyDown={(e) => e.target === e.currentTarget && (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onOuvrir())}
+      className={clsx("group relative flex w-full cursor-pointer items-center gap-3.5 py-2.5 pr-4 pl-3 text-left transition-colors hover:bg-survol tactile:select-none md:pl-4", menu && "z-20", className)}
+    >
+      <Pastille groupe={p.a.length > 1} nom={nom} photo={photo} />
+      <span className="min-w-0 flex-1 border-b border-bordure py-1.5">
+        <span className="flex items-baseline justify-between gap-3">
+          <span className="truncate text-[16px] text-texte">{nom}</span>
+          {elements.length > 0 && (
+            <button
+              type="button"
+              aria-label="Options du SMS programmé"
+              title="Options"
+              aria-haspopup="menu"
+              aria-expanded={menu !== null}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (menu) setMenu(null);
+                else ouvrirMenu();
+              }}
+              className={clsx(
+                "-mr-1 flex size-6 shrink-0 items-center justify-center rounded-full text-texte-2 transition-opacity tactile:hidden",
+                menu ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100",
+              )}
+            >
+              <ChevronDown size={18} />
+            </button>
+          )}
+        </span>
+        <span className="mt-0.5 block truncate text-sm text-texte-2">{p.t}</span>
+        <span className="mt-0.5 flex items-center gap-1.5 text-[12.5px] text-primaire-texte">
+          {enAttente ? <LoaderCircle size={13} className="animate-spin" aria-hidden="true" /> : <CalendarClock size={13} aria-hidden="true" />}
+          {enAttente ? "Transmis au téléphone" : momentProgramme(p.q)}
+        </span>
+      </span>
+      <Apparition>
+        {menu && (
+          <div onClick={(e) => e.stopPropagation()}>
+            <Menu className={clsx("right-3", menu === "haut" ? "bottom-full mb-1" : "top-full -mt-2")} elements={elements} onChoix={() => setMenu(null)} />
+          </div>
+        )}
+      </Apparition>
+    </div>
+  );
+}
+
+/**
+ * Texte et moment d'un SMS programmé. La date est contrôlée avant l'envoi de la
+ * commande (futur, un an au plus) ; le téléphone refait le contrôle de son côté.
+ */
+export function DialogueProgramme({
+  titre,
+  texte: texteInitial,
+  moment,
+  avecTexte = true,
+  confirmer = "Enregistrer",
+  onValider,
+  onFermer,
+}: {
+  titre: string;
+  texte: string;
+  moment: number;
+  /** Faux : seul le moment se choisit (le texte vient de la zone de saisie). */
+  avecTexte?: boolean;
+  confirmer?: string;
+  onValider: (texte: string, q: number) => void;
+  onFermer: () => void;
+}) {
+  const [texte, setTexte] = useState(texteInitial);
+  const [champ, setChamp] = useState(() => versChampDate(moment));
+  const [erreur, setErreur] = useState<string | null>(null);
+  const min = versChampDate(Date.now() + 2 * 60_000);
+  return (
+    <Dialogue
+      titre={titre}
+      confirmer={confirmer}
+      onConfirmer={() => {
+        const propre = texte.trim();
+        if (avecTexte && !propre) return setErreur("Le message est vide.");
+        const q = depuisChampDate(champ);
+        const raison = erreurProgrammation(q);
+        if (raison) return setErreur(raison);
+        onFermer();
+        onValider(propre, q);
+      }}
+      onFermer={onFermer}
+    >
+      {avecTexte && (
+        <textarea
+          value={texte}
+          onChange={(e) => {
+            setTexte(e.target.value);
+            setErreur(null);
+          }}
+          rows={4}
+          maxLength={1000}
+          aria-label="Texte du SMS"
+          className="w-full resize-none rounded-lg bg-champ px-3 py-2 text-[14.5px] text-texte outline-none focus-visible:ring-2 focus-visible:ring-primaire/40"
+        />
+      )}
+      <label className={clsx("flex flex-col gap-1.5 text-[13px] text-texte-2", avecTexte && "mt-3")}>
+        Envoi prévu le
+        <input
+          type="datetime-local"
+          value={champ}
+          min={min}
+          onChange={(e) => {
+            setChamp(e.target.value);
+            setErreur(null);
+          }}
+          className="rounded-lg bg-champ px-3 py-2 text-[14.5px] text-texte outline-none focus-visible:ring-2 focus-visible:ring-primaire/40"
+        />
+      </label>
+      <p className="mt-2 text-[12.5px] text-texte-2">Heure de ce navigateur. Le téléphone envoie le SMS à ce moment, même si cette page est fermée.</p>
+      {erreur && (
+        <p role="alert" className="animate-fade mt-2 text-[13px] text-danger">
+          {erreur}
+        </p>
+      )}
+    </Dialogue>
   );
 }
 

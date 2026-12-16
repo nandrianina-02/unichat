@@ -9,7 +9,7 @@ import { Dialogue } from "../composants/Dialogue";
 import { DialogueTheme } from "../composants/DialogueTheme";
 import { CouchePanneau, usePile } from "../composants/Panneau";
 import { useCompte, useMoi } from "../lib/compte";
-import type { ConversationSms } from "../lib/finday";
+import type { CibleMessage, ConversationSms } from "../lib/finday";
 import { useFinday } from "../lib/finday-react";
 import { invitationEnAttente } from "../lib/invitation";
 import { useMessagerie } from "../lib/messagerie-react";
@@ -54,7 +54,7 @@ type Principal =
       cible?: string;
     }
   /** Conversation SMS du téléphone, dans l'espace Finday. */
-  | { type: "finday"; conversation: ConversationSms }
+  | { type: "finday"; conversation: ConversationSms; cible?: CibleMessage }
   /** Espace d'administration (comptes désignés par le serveur). */
   | { type: "admin" };
 
@@ -261,7 +261,7 @@ export function Application() {
           <ListeFinday
             finday={finday}
             selection={principal.type === "finday" ? principal.conversation.c : null}
-            onOuvrir={(conversation) => setPrincipal({ type: "finday", conversation })}
+            onOuvrir={(conversation, cible) => setPrincipal({ type: "finday", conversation, ...(cible ? { cible } : {}) })}
             onDiscussions={() => changerEspace("discussions")}
           />
         ) : (
@@ -357,6 +357,7 @@ export function Application() {
               <FilFinday
                 finday={finday}
                 conversation={principal.conversation}
+                {...(principal.cible ? { cible: principal.cible } : {})}
                 onFermer={() => setPrincipal(ACCUEIL)}
                 onBasculer={(conversation) => setPrincipal({ type: "finday", conversation })}
               />

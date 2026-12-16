@@ -141,6 +141,23 @@ self.addEventListener("push", (e) => {
 self.addEventListener("notificationclick", (e) => {
   e.notification.close();
   const conversation = e.notification.data && e.notification.data.conversation;
+  // Notification de Finday (SMS, appel manqué) : la page Finday la reçoit, pas une discussion UniChat.
+  const finday = e.notification.data && typeof e.notification.data.finday === "string" ? e.notification.data.finday : null;
+  if (finday !== null) {
+    e.waitUntil(
+      (async () => {
+        const fenetres = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+        const fenetre = fenetres.find((f) => new URL(f.url).pathname.startsWith("/finday")) || fenetres[0];
+        if (fenetre) {
+          await fenetre.focus();
+          if (finday) fenetre.postMessage({ type: "ouvrir-finday", c: finday });
+          return;
+        }
+        await self.clients.openWindow("/finday");
+      })(),
+    );
+    return;
+  }
   e.waitUntil(
     (async () => {
       const fenetres = await self.clients.matchAll({ type: "window", includeUncontrolled: true });

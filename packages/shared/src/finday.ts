@@ -8,16 +8,17 @@ import { z } from "zod";
 
 /**
  * `photos` : vignettes de contacts ; `appareil` : état du téléphone (liste de
- * ses SIM). Le serveur les traite comme les autres blocs, sans les lire.
+ * ses SIM) ; `pieces` : images des MMS (FINDAY.md section 16). Le serveur les
+ * traite comme les autres blocs, sans les lire.
  */
-export const TYPES_SYNC_FINDAY = ["sms", "appels", "contacts", "photos", "appareil"] as const;
+export const TYPES_SYNC_FINDAY = ["sms", "appels", "contacts", "photos", "appareil", "pieces"] as const;
 export type TypeSyncFinday = (typeof TYPES_SYNC_FINDAY)[number];
 
 export const MOTIF_BLOC_FINDAY = /^[A-Za-z0-9_-]{1,64}$/;
 /** Bloc chiffré en base64 : 512 Kio au plus. */
 export const TAILLE_MAX_BLOC_FINDAY = 512 * 1024;
 export const QUOTA_BLOCS_FINDAY = 3000;
-export const QUOTA_OCTETS_FINDAY = 20 * 1024 * 1024;
+export const QUOTA_OCTETS_FINDAY = 40 * 1024 * 1024;
 /**
  * Part du stockage D1 gratuit (5 Go pour tout UniChat) que Finday ne doit pas
  * dépasser : le reste sert à la messagerie. L'administration alerte à 80 %.

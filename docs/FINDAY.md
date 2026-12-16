@@ -135,7 +135,7 @@ Historique envoyé : douze mois au plus, du plus récent au plus ancien.
   96 px, qualité réduite jusqu'à 6 000 octets au plus. Une photo plus lourde
   est laissée de côté. Au plus 300 vignettes par compte (10 blocs de
   250 Kio environ en clair) : au pire 300 × 6 000 octets, deux fois en
-  base64, soit environ 3,2 Mio sur les 20 Mio du quota.
+  base64, soit environ 3,2 Mio sur les 40 Mio du quota.
 
   Finday ne relit une photo que si elle a changé (identifiant de photo du
   contact) et le bloc n'est redéposé que si son contenu a changé (empreinte,
@@ -259,7 +259,7 @@ CREATE TABLE finday_commandes (
 Réglages (`finday_reglages.cle`) : `version_min` (entier, défaut 0),
 `messagerie_internet` (`1`/`0`, défaut `1`), `sync_web` (`1`/`0`, défaut `1`).
 
-Quotas par compte : 3 000 blocs, 20 Mio au total ; au-delà, `PUT` répond
+Quotas par compte : 3 000 blocs, 40 Mio au total (20 Mio avant la section 16) ; au-delà, `PUT` répond
 413 `quota_finday`.
 
 ## 6. API (session obligatoire, schémas zod dans `packages/shared/src/finday.ts`)
@@ -281,7 +281,7 @@ Côté utilisateur (`/api/finday`) :
 | `GET /commandes/:id` | `{ id, etat, creeLe, traiteeLe, motif }` (`motif` : raison d'un échec, §15, sinon `null`) |
 | `POST /commandes/:id` | `{ etat: "faite" }` ou `{ etat: "echec", motif? }` → 204 (§15) |
 
-`type` ∈ `sms`, `appels`, `contacts`, `photos`, `appareil` ; `bloc` : `^[A-Za-z0-9_-]{1,64}$`.
+`type` ∈ `sms`, `appels`, `contacts`, `photos`, `appareil`, `pieces` ; `bloc` : `^[A-Za-z0-9_-]{1,64}$`.
 Si le réglage `sync_web` vaut `0`, `PUT /sync` et `POST /commandes` répondent
 503 `finday_sync_coupee`.
 

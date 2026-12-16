@@ -1,5 +1,6 @@
 import { deriver, type IdentitePrivee } from "@unichat/chiffrement";
 import { FERMETURE_SESSION, type MessageServeur, type MetaBlocFinday, type MotifEchecFinday, type TypeSyncFinday } from "@unichat/shared";
+import { z } from "zod";
 import { ErreurApi, api } from "./api";
 
 /*
@@ -52,7 +53,79 @@ export interface MessageSms {
   sim?: number;
   /** Accusé de réception d'un message envoyé : r remis, x non remis. Absent tant que l'opérateur n'a rien rapporté. */
   st?: "r" | "x";
+  /** MMS : nombre d'images publiées dans `pieces` (§16) ; absent d'un ancien Finday. */
+  pj?: number;
+  /** MMS : pièces restées sur le téléphone (autre type, trop lourdes, trop anciennes). */
+  pa?: number;
 }
+
+/**
+ * Image d'un MMS (bloc `pieces/<id>-<rang>`, §16). Donnée externe même une fois
+ * déchiffrée : la forme est vérifiée avant d'en faire une URL d'image.
+ */
+const schemaPiece = z.object({
+  v: z.literal(1),
+  id: z.string().regex(/^m\d+$/),
+  r: z.number().int().min(0).max(99),
+  l: z.number().int().min(1).max(4096),
+  h: z.number().int().min(1).max(4096),
+  // 100 Kio de JPEG au plus selon le contrat, soit environ 137 000 caractères en base64 : marge comprise.
+  j: z.string().max(200_000).regex(/^[A-Za-z0-9+/]+={0,2}$/),
+});
+
+/** Image d'un MMS prête à afficher. */
+export interface ImageMms {
+  url: string;
+  largeur: number;
+  hauteur: number;
+}
+
+/** SMS programmé sur le téléphone, encore à envoyer (bloc `sms/programmes`, §16). */
+export interface ProgrammeFinday {
+  id: string;
+  a: string[];
+  t: string;
+  /** Date d'envoi prévue. */
+  q: number;
+  sim?: number;
+  /** Conversation de l'index, si elle existe déjà. */
+  c?: string;
+}
+
+const schemaProgrammes = z.object({
+  v: z.literal(1),
+  programmes: z.array(
+    z.object({
+      id: z.string().min(1).max(64),
+      a: z.array(z.string().min(1).max(64)).min(1).max(10),
+      t: z.string().max(1600),
+      q: z.number().int().nonnegative(),
+      sim: z.number().int().min(1).max(4).optional(),
+      c: z.string().max(64).optional(),
+    }),
+  ),
+});
+
+/** Bornes d'une programmation (§16) : dans le futur, à un an au plus. */
+export const PROGRAMMATION_MAX = 365 * 24 * 60 * 60 * 1000;
+
+/** Raison de refuser une date de programmation, ou null si elle convient. */
+export function erreurProgrammation(q: number, maintenant = Date.now()): string | null {
+  if (!Number.isFinite(q)) return "Choisissez une date et une heure.";
+  if (q <= maintenant + 60_000) return "Choisissez un moment dans le futur (au moins une minute).";
+  if (q > maintenant + PROGRAMMATION_MAX) return "La programmation est limitée à un an.";
+  return null;
+}
+
+/** Valeur d'un champ « datetime-local » (heure locale du navigateur) pour une date. */
+export function versChampDate(le: number): string {
+  const d = new Date(le);
+  const deux = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${deux(d.getMonth() + 1)}-${deux(d.getDate())}T${deux(d.getHours())}:${deux(d.getMinutes())}`;
+}
+
+/** Date d'un champ « datetime-local » ; NaN s'il est vide ou illisible. */
+export const depuisChampDate = (valeur: string): number => (valeur ? new Date(valeur).getTime() : Number.NaN);
 
 /** SIM du téléphone (bloc `appareil/sim`, §3). */
 export interface SimFinday {
@@ -122,7 +195,10 @@ export type ActionFinday =
   | { type: "supprimer"; c: string }
   | { type: "supprimer_messages"; c: string; ids: string[] }
   | { type: "appeler"; n: string; sim?: number }
-  | { type: "supprimer_appels"; ids: string[] };
+  | { type: "supprimer_appels"; ids: string[] }
+  | { type: "programmer"; a: string[]; t: string; q: number; sim?: number }
+  | { type: "modifier_programme"; id: string; t: string; q: number }
+  | { type: "annuler_programme" | "envoyer_programme"; id: string };
 
 export type TypeActionFinday = ActionFinday["type"];
 
@@ -278,7 +354,12 @@ export const SYNC_ANCIENNE = 24 * 60 * 60 * 1000;
 
 /** Brouillon d'une conversation pas encore connue de l'index : l'identifiant définitif vient du téléphone (§3). */
 export const PREFIXE_NOUVELLE = "nouveau:";
-export const nouvelleConversation = (adresse: string): ConversationSms => ({ c: PREFIXE_NOUVELLE + adresse, a: [adresse], d: Date.now(), p: "", n: 0 });
+export const nouvelleConversation = (adresses: string | string[]): ConversationSms => {
+  const a = typeof adresses === "string" ? [adresses] : adresses;
+  return { c: PREFIXE_NOUVELLE + a.join(","), a, d: Date.now(), p: "", n: 0 };
+};
+/** Même liste de correspondants, quel que soit l'ordre : sert à retrouver une conversation existante. */
+export const memesAdresses = (a: string[], b: string[]) => a.length === b.length && [...a].sort().join(",") === [...b].sort().join(",");
 export const estNouvelleConversation = (c: ConversationSms) => c.c.startsWith(PREFIXE_NOUVELLE);
 
 export type Noms = ReadonlyMap<string, string>;
@@ -345,6 +426,25 @@ export function libelleMois(mois: string): string {
 /** Ce qui a changé : des types de blocs, ou l'affichage local (action en cours ou annulée). */
 export type Changement = ReadonlySet<TypeSyncFinday | "local">;
 
+/** Message trouvé par la recherche, avec de quoi ouvrir sa conversation sur le bon mois. */
+export interface ResultatRecherche {
+  c: string;
+  /** AAAAMM du bloc qui contient le message. */
+  mois: string;
+  message: MessageSms;
+}
+
+/** Message à montrer à l'ouverture d'une conversation (résultat de recherche). */
+export interface CibleMessage {
+  id: string;
+  mois: string;
+}
+
+/** Bloc de messages d'une conversation : `<c>-<AAAAMM>`, éventuellement suivi de `-2`, `-3`… */
+const MOTIF_BLOC_MESSAGES = /^([0-9a-f]{16})-(\d{6})(?:-\d+)?$/;
+
+export const sansAccents = (t: string) => t.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+
 /** Effet d'une action affiché avant que le téléphone ne l'ait appliqué (§15). */
 interface Surcouche {
   id: string;
@@ -353,6 +453,11 @@ interface Surcouche {
   supprimee?: boolean;
   messages?: ReadonlySet<string>;
   appels?: ReadonlySet<string>;
+  /** SMS programmé annulé ou envoyé : retiré de la liste. */
+  programmeMasque?: string;
+  programmeModifie?: Pick<ProgrammeFinday, "id" | "t" | "q">;
+  /** SMS programmé depuis ce navigateur, en attendant que le téléphone le publie. */
+  programmeAjoute?: ProgrammeFinday;
   /** Au-delà, l'index du téléphone fait foi ; null tant que la commande n'a pas de réponse. */
   expire: number | null;
 }
@@ -472,6 +577,8 @@ export class DepotFinday {
         return;
       }
       if (m.majLe === null) this.cache.delete(`${m.type}/${m.bloc}`);
+      // Une image redéposée ou retirée : la copie gardée pour la session n'est plus la bonne.
+      if (m.type === "pieces" && m.bloc) this.images.delete(m.bloc);
       this.signaler([m.type as TypeSyncFinday]);
     } else if (m.t === "finday_commande") {
       const motif = m.motif as MotifEchecFinday | undefined;
@@ -533,6 +640,7 @@ export class DepotFinday {
     const surcouche = this.effet(action, conversation);
     const { id, creeLe } = await this.commander(action);
     if (surcouche) {
+      if (surcouche.programmeAjoute) surcouche.programmeAjoute = { ...surcouche.programmeAjoute, id: `attente:${id}` };
       this.surcouches.push({ ...surcouche, id });
       this.signaler(["local"]);
     }
@@ -571,6 +679,16 @@ export class DepotFinday {
         return { ...base, appels: new Set(action.ids) };
       case "appeler":
         return null;
+      case "programmer":
+        return {
+          ...base,
+          programmeAjoute: { id: "attente", a: action.a, t: action.t, q: action.q, ...(action.sim ? { sim: action.sim } : {}), ...(conversation && !estNouvelleConversation(conversation) ? { c: conversation.c } : {}) },
+        };
+      case "modifier_programme":
+        return { ...base, programmeModifie: { id: action.id, t: action.t, q: action.q } };
+      case "annuler_programme":
+      case "envoyer_programme":
+        return { ...base, programmeMasque: action.id };
     }
   }
 
@@ -663,6 +781,81 @@ export class DepotFinday {
     if (!meta) return [];
     const bloc = await this.lire<BlocSims>("appareil", "sim", meta.majLe);
     return [...(bloc?.sims ?? [])].filter((s) => Number.isInteger(s.e) && s.e >= 1 && s.e <= 4).sort((a, b) => a.e - b.e);
+  }
+
+  /**
+   * SMS programmés encore à envoyer, du plus proche au plus lointain, avec les
+   * effets des actions en cours. Vide pour un ancien Finday qui ne publie pas le bloc.
+   */
+  async programmes(): Promise<ProgrammeFinday[]> {
+    const meta = (await this.lister("sms")).find((b) => b.bloc === "programmes");
+    const brut = meta ? await this.lire<unknown>("sms", "programmes", meta.majLe) : null;
+    const lu = brut ? schemaProgrammes.safeParse(brut) : null;
+    let liste: ProgrammeFinday[] = lu?.success ? lu.data.programmes.map((p) => ({ ...p, a: p.a.map(normaliser) })) : [];
+    for (const s of this.surcouchesActives()) {
+      if (s.programmeMasque) liste = liste.filter((p) => p.id !== s.programmeMasque);
+      if (s.programmeModifie) {
+        const m = s.programmeModifie;
+        liste = liste.map((p) => (p.id === m.id ? { ...p, t: m.t, q: m.q } : p));
+      }
+    }
+    for (const s of this.surcouchesActives()) {
+      const ajout = s.programmeAjoute;
+      // Le téléphone l'a publié : sa version fait foi, la copie locale s'efface.
+      if (ajout && !liste.some((p) => p.t === ajout.t && p.q === ajout.q && memesAdresses(p.a, ajout.a))) liste.push(ajout);
+    }
+    return liste.sort((a, b) => a.q - b.q);
+  }
+
+  private readonly images = new Map<string, Promise<ImageMms | null>>();
+
+  /**
+   * Image d'un MMS, lue à la demande quand sa bulle s'affiche et gardée pour la
+   * session. Null si le bloc n'existe pas ou n'a pas la forme attendue.
+   */
+  image(id: string, rang: number): Promise<ImageMms | null> {
+    const nom = `${id}-${rang}`;
+    const garde = this.images.get(nom);
+    if (garde) return garde;
+    const promesse = this.lire<unknown>("pieces", nom).then((brut) => {
+      const p = brut ? schemaPiece.safeParse(brut) : null;
+      if (!p?.success || p.data.id !== id || p.data.r !== rang) return null;
+      return { url: `data:image/jpeg;base64,${p.data.j}`, largeur: p.data.l, hauteur: p.data.h };
+    });
+    // Un échec réseau ne reste pas en cache : la bulle suivante réessaiera.
+    promesse.catch(() => this.images.delete(nom));
+    this.images.set(nom, promesse);
+    return promesse;
+  }
+
+  /**
+   * Recherche dans le texte de tous les messages synchronisés. Les blocs sont
+   * lus à la demande, quatre à la fois, puis gardés en mémoire : une seconde
+   * recherche ne retélécharge que ce qui a changé. `progression` reçoit la part
+   * déjà lue (0 à 1).
+   */
+  async chercherMessages(saisie: string, progression: (part: number) => void, signal: AbortSignal): Promise<ResultatRecherche[]> {
+    const texte = sansAccents(saisie.trim());
+    if (!texte) return [];
+    const metas = (await this.lister("sms")).filter((m) => MOTIF_BLOC_MESSAGES.test(m.bloc));
+    const masques = this.masques("messages");
+    const trouves: ResultatRecherche[] = [];
+    let faits = 0;
+    progression(0);
+    const file = [...metas];
+    const travailleur = async () => {
+      for (let meta = file.shift(); meta && !signal.aborted; meta = file.shift()) {
+        const bloc = await this.lire<BlocMessages>("sms", meta.bloc, meta.majLe);
+        const [, c, mois] = MOTIF_BLOC_MESSAGES.exec(meta.bloc)!;
+        for (const m of bloc?.messages ?? []) {
+          if (!masques.has(m.id) && m.t && sansAccents(m.t).includes(texte)) trouves.push({ c: c!, mois: mois!, message: m });
+        }
+        faits += 1;
+        progression(faits / metas.length);
+      }
+    };
+    await Promise.all([travailleur(), travailleur(), travailleur(), travailleur()]);
+    return trouves.sort((a, b) => b.message.d - a.message.d);
   }
 
   /** Mois disponibles d'une conversation, du plus récent au plus ancien. */

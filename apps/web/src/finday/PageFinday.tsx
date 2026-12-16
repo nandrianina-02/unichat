@@ -7,7 +7,7 @@ import { ConnexionFinday } from "../composants/ConnexionFinday";
 import { Dialogue } from "../composants/Dialogue";
 import { RepriseFinday } from "../composants/Liaison";
 import { useCompte } from "../lib/compte";
-import type { ConversationSms } from "../lib/finday";
+import type { CibleMessage, ConversationSms } from "../lib/finday";
 import { useFinday } from "../lib/finday-react";
 import { FournisseurMessagerie } from "../lib/messagerie-react";
 import { useRetourSysteme } from "../lib/retour";
@@ -93,6 +93,11 @@ function Espace() {
   const { deconnecter } = useCompte();
   const finday = useFinday(true);
   const [selection, setSelection] = useState<ConversationSms | null>(null);
+  const [cible, setCible] = useState<CibleMessage | undefined>(undefined);
+  const ouvrir = (conversation: ConversationSms, versMessage?: CibleMessage) => {
+    setSelection(conversation);
+    setCible(versMessage);
+  };
   const [deconnexion, setDeconnexion] = useState(false);
   const pleinEcran = useEncoreVisible(selection !== null);
 
@@ -107,7 +112,7 @@ function Espace() {
             <ListeFinday
               finday={finday}
               selection={selection?.c ?? null}
-              onOuvrir={setSelection}
+              onOuvrir={ouvrir}
               entete={
                 <>
                   <LogoFinday className="mr-1 size-7" />
@@ -132,7 +137,7 @@ function Espace() {
             <Apparition>
               {selection && (
                 <VueFil key={selection.c}>
-                  <FilFinday finday={finday} conversation={selection} onFermer={() => setSelection(null)} onBasculer={setSelection} />
+                  <FilFinday finday={finday} conversation={selection} cible={cible} onFermer={() => setSelection(null)} onBasculer={setSelection} />
                 </VueFil>
               )}
             </Apparition>

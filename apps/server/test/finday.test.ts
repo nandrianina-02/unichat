@@ -378,10 +378,15 @@ describe("Finday : copies chiffrées", () => {
     expect((await json<{ majLe: number }>(await depot(ana, "sms/index", "QUJD"))).majLe).toBeGreaterThan(premier);
   });
 
-  it("accepte les blocs de photos et d'appareil (SIM)", async () => {
+  it("accepte les blocs de photos, d'appareil (SIM, capacités), d'images de MMS et de SMS programmés", async () => {
     const { ana } = await equipe();
     expect((await depot(ana, "photos/0")).status).toBe(200);
     expect((await depot(ana, "appareil/sim")).status).toBe(200);
+    expect((await depot(ana, "appareil/capacites")).status).toBe(200);
+    expect((await depot(ana, "pieces/m123-0")).status).toBe(200);
+    expect((await depot(ana, "sms/programmes")).status).toBe(200);
+    const liste = await (await ana.appareil.appel("/api/finday/sync?type=pieces")).json<{ blocs: { type: string; bloc: string }[] }>();
+    expect(liste.blocs.map((b) => `${b.type}/${b.bloc}`)).toEqual(["pieces/m123-0"]);
   });
 
   it("refuse un type, un nom de bloc ou un contenu invalide", async () => {
@@ -405,7 +410,7 @@ describe("Finday : copies chiffrées", () => {
     expect((await depot(ana, "contacts/b1", "QUJDRA")).status).toBe(200);
   });
 
-  it("applique le quota de 20 Mio (413 quota_finday)", async () => {
+  it("applique le quota de 40 Mio (413 quota_finday)", async () => {
     const { t, ana } = await equipe();
     await t.environnement.DB.prepare("INSERT INTO finday_blocs (utilisateur_id, type, bloc, donnees, taille, maj_le) VALUES (?1, 'appels', 'gros', 'QUJD', ?2, 1)")
       .bind(ana.id, QUOTA_OCTETS_FINDAY - 2)
