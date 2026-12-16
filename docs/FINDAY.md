@@ -764,3 +764,125 @@ Sans secret valable, `GET`, `PUT` et `ouvrir` répondent 503
 - Désactivation avec suppression de la copie Drive : `DELETE /coffre` et
   effacement de l'entrée Block Store.
 
+
+## 15. Temps réel et actions à distance
+
+Trois manques : le web relisait les blocs toutes les 20 à 30 s ; Finday fermée
+ne synchronisait qu'après un SMS ou un appel, et Finday ouverte regroupait les
+changements sur 30 s puis s'accordait 2 minutes de pause ; le web ne savait
+qu'envoyer un SMS. Cette section fixe ce qui les comble. Rien ne change au
+chiffrement : le serveur ne voit toujours que des blocs et des commandes
+opaques.
+
+### Avis temps réel (serveur vers web)
+
+Messages **éphémères** de la boîte du compte (`diffuser`, jamais rangés dans
+le journal ni rejoués), envoyés à toutes les connexions temps réel du compte :
+
+- `{ "t": "finday_bloc", "type": "sms", "bloc": "index", "majLe": 1733500000000 }`
+  après chaque `PUT /sync/:type/:bloc` réussi ; `"majLe": null` après un
+  `DELETE /sync/:type/:bloc` ; `{ "t": "finday_bloc", "type": null, "bloc": null, "majLe": null }`
+  après `DELETE /sync` (tout effacé).
+- `{ "t": "finday_commande", "id": "…", "etat": "faite", "motif": "role" }`
+  après `POST /commandes/:id` (`motif` absent s'il n'y en a pas).
+
+Aucun contenu, aucun nom de correspondant : seulement les noms de blocs
+(déjà opaques) et l'état. Un échec de l'avis n'empêche jamais la réponse de la
+route (le dépôt est fait, le web le verra à sa relecture de secours).
+
+La page `/finday` ouvre une connexion temps réel en mode **Finday seul**
+(`/api/temps-reel?finday=1`) : cette connexion ne reçoit que les messages
+`finday_*`, n'acquitte rien, ne retient pas le journal et ne compte pas dans
+la présence (« en ligne ») du compte. Avec la connexion ouverte, la relecture
+de secours passe à 2 minutes ; connexion perdue, elle revient à 20-30 s et la
+connexion est rouverte avec un délai croissant. À chaque avis `finday_bloc`,
+le web relit les blocs signalés (regroupés sur 300 ms), pas tout.
+
+Le suivi d'une commande (`GET /commandes/:id` toutes les 3 s) reste en
+secours ; l'avis `finday_commande` y met fin aussitôt.
+
+### Synchronisation côté téléphone
+
+- **Finday ouverte** : les observateurs des fournisseurs (SMS, MMS, appels,
+  contacts) et des données propres à Finday (épinglage, archives, sourdine,
+  indésirables, blocages) déclenchent une passe après 2 s de calme ; deux
+  passes sont espacées d'au moins 5 s.
+- **Finday fermée** : un travail WorkManager à déclencheurs de contenu
+  (`addContentUriTrigger` sur SMS, MMS, journal d'appels et contacts, réseau
+  requis) réveille Finday quand ces bases changent, quelle que soit l'app qui
+  les modifie ; il se réarme à chaque passage. Les déclenchements rapides
+  existants (SMS reçu, accusés, appel terminé, commande exécutée) restent, avec
+  un regroupement ramené à 2 s.
+- Une passe ne relit en entier que les conversations qui ont changé depuis la
+  précédente ; les blocs des autres sont repris tels quels.
+
+### Champs ajoutés à l'index `sms/index`
+
+Chaque entrée de `conversations` peut porter, en plus de `c`, `a`, `d`, `p`, `n` :
+
+| Champ | Sens |
+|---|---|
+| `ep` | épinglée : date d'épinglage (ms) ; absente sinon. Le web trie les épinglées d'abord (`ep` décroissant), puis par `d` |
+| `ar` | `true` : archivée. Le web la range dans « Archives » |
+| `sp` | `true` : indésirable. Le web la range dans « Indésirables » |
+| `mu` | `true` : sourdine active |
+| `bl` | `true` : au moins un correspondant est bloqué |
+
+Absent vaut faux. Un ancien Finday ne les publie pas : le web affiche alors la
+liste comme avant.
+
+### Bloc `appareil/capacites`
+
+```json
+{ "v": 1, "actions": ["sms", "lu", "epingler", "archiver", "sourdine", "indesirable", "bloquer", "supprimer", "supprimer_messages", "appeler", "supprimer_appels"],
+  "sms": true, "telephone": true }
+```
+
+`actions` : types de commande que ce Finday sait exécuter ; `sms` : Finday est
+l'application SMS par défaut (sans ce rôle, Android interdit de marquer lu, de
+supprimer un SMS ou une conversation) ; `telephone` : Finday est l'application
+Téléphone par défaut (sans ce rôle, la suppression d'appels est impossible).
+Le web masque une action absente de `actions` et désactive, avec l'explication,
+celles qu'un rôle manquant empêche. Sans ce bloc (ancien Finday), le web ne
+propose que l'envoi de SMS.
+
+### Nouvelles commandes
+
+Toutes ont la forme `{ "v": 1, "type": …, "d": <date ms>, … }`, mêmes
+contrôles de date, d'unicité et de notification que `sms` (section 4). `c` est
+l'identifiant de conversation de l'index (16 caractères hexadécimaux) ; le
+téléphone le recalcule pour chacune de ses conversations et refuse (`echec`,
+motif `introuvable`) celui qu'il ne retrouve pas. `val` est un booléen
+obligatoire.
+
+| `type` | Champs | Effet sur le téléphone |
+|---|---|---|
+| `lu` | `c`, `val` | marque lue (`true`) ou non lue (`false`) |
+| `epingler` | `c`, `val` | épingle ou désépingle |
+| `archiver` | `c`, `val` | archive ou désarchive |
+| `sourdine` | `c`, `val` | sourdine permanente ou levée |
+| `indesirable` | `c`, `val` | range en indésirables ou en sort |
+| `bloquer` | `c`, `val` | bloque ou débloque tous les correspondants de la conversation |
+| `supprimer` | `c` | supprime la conversation |
+| `supprimer_messages` | `c`, `ids` (1 à 100 identifiants `s…`/`m…` du bloc de messages) | supprime ces messages |
+| `appeler` | `n` (numéro composable), `sim` facultatif | compose le numéro avec la SIM voulue ; l'appel se fait sur le téléphone |
+| `supprimer_appels` | `ids` (1 à 100 identifiants `a…`) | supprime ces entrées du journal d'appels |
+
+Une commande inconnue ou mal formée est refusée (`echec`, motif `refusee`).
+Après une commande réussie, Finday lance aussitôt une passe : l'index et les
+blocs concernés suivent en quelques secondes. Le web applique l'effet sur son
+affichage dès l'envoi et le retire si la commande échoue.
+
+`appeler` affiche, comme un envoi de SMS, une notification « appel lancé depuis
+le web » sur le téléphone.
+
+### Motif d'échec
+
+`POST /commandes/:id` accepte `{ "etat": "echec", "motif": … }` avec `motif` ∈
+`role` (rôle par défaut manquant), `permission` (autorisation Android
+refusée), `introuvable` (conversation, message ou appel absent), `sim` (SIM
+demandée absente), `refusee` (commande mal formée, inconnue ou périmée),
+`envoi` (échec d'Android). `GET /commandes/:id` le rend (`motif` absent ou
+`null`). Colonne `motif TEXT` ajoutée à `finday_commandes` (migration
+`0021_finday_motif.sql`). Le web traduit chaque motif en une phrase
+(« Finday n'est pas l'application SMS par défaut du téléphone », etc.).
