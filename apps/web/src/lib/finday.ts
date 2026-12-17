@@ -39,6 +39,10 @@ export interface ConversationSms {
   mu?: boolean;
   /** Au moins un correspondant bloqué. */
   bl?: boolean;
+  /** Sens du dernier message, mêmes valeurs que MessageSms.b ; absent d'un ancien Finday. */
+  b?: "r" | "e" | "a" | "x";
+  /** Accusé du dernier message s'il est envoyé : r remis, x non remis. */
+  st?: "r" | "x";
 }
 
 export interface MessageSms {

@@ -9,9 +9,13 @@ import {
   BellRing,
   CalendarClock,
   CalendarX2,
+  Check,
+  CheckCheck,
   ChevronDown,
+  CircleAlert,
   CircleCheck,
   CircleMinus,
+  Clock,
   Link2,
   Lock,
   LoaderCircle,
@@ -846,7 +850,7 @@ function RechercheMessages({
                 <time className="shrink-0 text-xs text-texte-2">{dateListe(r.message.d)}</time>
               </span>
               <span className="mt-0.5 line-clamp-2 text-[13.5px] leading-snug text-texte-2">
-                {r.message.b !== "r" && "Vous : "}
+                <EtatDernier b={r.message.b} st={r.message.st} />{r.message.b !== "r" && " "}
                 <Extrait texte={r.message.t} recherche={recherche} />
               </span>
             </span>
@@ -1168,7 +1172,10 @@ function LigneConversation({
           <time className={clsx("shrink-0 text-xs", c.n > 0 && !c.mu ? "font-medium text-primaire-texte" : "text-texte-2")}>{dateListe(c.d)}</time>
         </span>
         <span className="mt-0.5 flex items-center justify-between gap-2">
-          <span className="min-w-0 flex-1 truncate text-sm text-texte-2">{c.p || "Pièce jointe"}</span>
+          <span className="flex min-w-0 flex-1 items-center gap-1 text-sm text-texte-2">
+            <EtatDernier b={c.b} st={c.st} />
+            <span className="min-w-0 truncate">{c.p || "Pièce jointe"}</span>
+          </span>
           {c.bl && <Ban size={15} className="shrink-0 text-texte-3" aria-label="Bloqué" />}
           {c.mu && <BellOff size={15} className="shrink-0 text-texte-3" aria-label="En sourdine" />}
           {c.ep !== undefined && <Pin size={15} className="shrink-0 text-texte-3" aria-label="Épinglée" />}
@@ -1410,5 +1417,41 @@ function LigneAppel({ appel: a, nom, outils, className }: { appel: AppelFinday; 
         {menu && <Menu className={clsx("right-4", menu === "haut" ? "bottom-full mb-1" : "top-full -mt-2")} elements={elements} onChoix={() => setMenu(null)} />}
       </Apparition>
     </div>
+  );
+}
+
+/**
+ * État du dernier message quand il vient de l'utilisateur (§15) : un pictogramme
+ * devant l'aperçu plutôt qu'un préfixe « Vous : », que toutes les messageries
+ * emploient. Rien pour un message reçu ni pour un ancien Finday (champ absent).
+ */
+function EtatDernier({ b, st }: { b?: string; st?: string }) {
+  let Icone: LucideIcon;
+  let libelle: string;
+  let erreur = false;
+  if (b === "a") {
+    Icone = Clock;
+    libelle = "En cours d'envoi";
+  } else if (b === "x") {
+    Icone = CircleAlert;
+    libelle = "Échec d'envoi";
+    erreur = true;
+  } else if (b === "e" && st === "x") {
+    Icone = CircleAlert;
+    libelle = "Échec de remise";
+    erreur = true;
+  } else if (b === "e" && st === "r") {
+    Icone = CheckCheck;
+    libelle = "Remis";
+  } else if (b === "e") {
+    Icone = Check;
+    libelle = "Envoyé";
+  } else {
+    return null;
+  }
+  return (
+    <span title={libelle} className="inline-flex shrink-0 align-[-2px]">
+      <Icone size={15} strokeWidth={2} aria-label={libelle} className={erreur ? "text-danger" : "text-texte-3"} />
+    </span>
   );
 }
