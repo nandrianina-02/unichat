@@ -1419,47 +1419,23 @@ function LigneAppel({ appel: a, nom, outils, className }: { appel: AppelFinday; 
 }
 
 /**
- * État du dernier message quand il vient de l'utilisateur (§15) : un pictogramme
- * devant l'aperçu plutôt qu'un préfixe « Vous : », que toutes les messageries
- * emploient. Rien pour un message reçu ni pour un ancien Finday (champ absent).
+ * Dernier message écrit par l'utilisateur : un mot d'état court devant l'aperçu
+ * (« Envoyé · », « Remis · »…), plutôt qu'un préfixe « Vous : » ou des coches,
+ * que les autres messageries emploient déjà. Rien pour un message reçu ni pour
+ * un ancien Finday (champ absent).
  */
 function EtatDernier({ b, st }: { b?: string; st?: string }) {
-  let Icone: LucideIcon;
-  let libelle: string;
+  let mot: string;
   let erreur = false;
-  // Coches entourées : la coche simple et la double coche sont la signature de WhatsApp.
-  // Remis : le même cercle, plein, la coche prenant la couleur du fond.
-  let plein = false;
-  if (b === "a") {
-    Icone = Clock;
-    libelle = "En cours d'envoi";
-  } else if (b === "x") {
-    Icone = CircleAlert;
-    libelle = "Échec d'envoi";
+  if (b === "a") mot = "Envoi…";
+  else if (b === "x") {
+    mot = "Échec";
     erreur = true;
   } else if (b === "e" && st === "x") {
-    Icone = CircleAlert;
-    libelle = "Échec de remise";
+    mot = "Non remis";
     erreur = true;
-  } else if (b === "e" && st === "r") {
-    Icone = CircleCheck;
-    libelle = "Remis";
-    plein = true;
-  } else if (b === "e") {
-    Icone = CircleCheck;
-    libelle = "Envoyé";
-  } else {
-    return null;
-  }
-  return (
-    <span title={libelle} className="inline-flex shrink-0 align-[-2px]">
-      <Icone
-        size={15}
-        strokeWidth={2}
-        aria-label={libelle}
-        className={erreur ? "text-danger" : "text-texte-3"}
-        {...(plein ? { fill: "currentColor", stroke: "var(--fond)" } : {})}
-      />
-    </span>
-  );
+  } else if (b === "e" && st === "r") mot = "Remis";
+  else if (b === "e") mot = "Envoyé";
+  else return null;
+  return <span className={clsx("shrink-0 font-medium", erreur ? "text-danger" : "text-texte-3")}>{mot} ·</span>;
 }
