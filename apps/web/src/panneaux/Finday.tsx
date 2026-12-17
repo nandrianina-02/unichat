@@ -9,8 +9,6 @@ import {
   BellRing,
   CalendarClock,
   CalendarX2,
-  Check,
-  CheckCheck,
   ChevronDown,
   CircleAlert,
   CircleCheck,
@@ -1429,6 +1427,9 @@ function EtatDernier({ b, st }: { b?: string; st?: string }) {
   let Icone: LucideIcon;
   let libelle: string;
   let erreur = false;
+  // Coches entourées : la coche simple et la double coche sont la signature de WhatsApp.
+  // Remis : le même cercle, plein, la coche prenant la couleur du fond.
+  let plein = false;
   if (b === "a") {
     Icone = Clock;
     libelle = "En cours d'envoi";
@@ -1441,17 +1442,24 @@ function EtatDernier({ b, st }: { b?: string; st?: string }) {
     libelle = "Échec de remise";
     erreur = true;
   } else if (b === "e" && st === "r") {
-    Icone = CheckCheck;
+    Icone = CircleCheck;
     libelle = "Remis";
+    plein = true;
   } else if (b === "e") {
-    Icone = Check;
+    Icone = CircleCheck;
     libelle = "Envoyé";
   } else {
     return null;
   }
   return (
     <span title={libelle} className="inline-flex shrink-0 align-[-2px]">
-      <Icone size={15} strokeWidth={2} aria-label={libelle} className={erreur ? "text-danger" : "text-texte-3"} />
+      <Icone
+        size={15}
+        strokeWidth={2}
+        aria-label={libelle}
+        className={erreur ? "text-danger" : "text-texte-3"}
+        {...(plein ? { fill: "currentColor", stroke: "var(--fond)" } : {})}
+      />
     </span>
   );
 }
