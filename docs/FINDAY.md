@@ -830,8 +830,10 @@ Chaque entrée de `conversations` peut porter, en plus de `c`, `a`, `d`, `p`, `n
 | `sp` | `true` : indésirable. Le web la range dans « Indésirables » |
 | `mu` | `true` : sourdine active |
 | `bl` | `true` : au moins un correspondant est bloqué |
+| `b` | sens du dernier message, mêmes valeurs que dans les blocs de messages (`r`, `e`, `a`, `x`) ; absent pour un ancien Finday |
+| `st` | accusé du dernier message s'il est envoyé (`r` remis, `x` non remis), comme dans les blocs de messages |
 
-Absent vaut faux. Un ancien Finday ne les publie pas : le web affiche alors la
+Absent vaut faux. Quand le dernier message vient de l'utilisateur (`b` différent de `r`), le web place devant l'aperçu un pictogramme d'état (en cours, envoyé, remis, échec) au lieu d'un préfixe « Vous : ». Un ancien Finday ne les publie pas : le web affiche alors la
 liste comme avant.
 
 ### Bloc `appareil/capacites`
