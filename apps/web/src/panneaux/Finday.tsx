@@ -1425,17 +1425,24 @@ function LigneAppel({ appel: a, nom, outils, className }: { appel: AppelFinday; 
  * un ancien Finday (champ absent).
  */
 function EtatDernier({ b, st }: { b?: string; st?: string }) {
+  // Une couleur par état, distincte de celle de l'aperçu : le mot se détache du message.
   let mot: string;
-  let erreur = false;
-  if (b === "a") mot = "Envoi…";
-  else if (b === "x") {
+  let couleur: string;
+  if (b === "a") {
+    mot = "Envoi…";
+    couleur = "text-attention";
+  } else if (b === "x") {
     mot = "Échec";
-    erreur = true;
+    couleur = "text-danger";
   } else if (b === "e" && st === "x") {
     mot = "Non remis";
-    erreur = true;
-  } else if (b === "e" && st === "r") mot = "Remis";
-  else if (b === "e") mot = "Envoyé";
-  else return null;
-  return <span className={clsx("shrink-0 font-medium", erreur ? "text-danger" : "text-texte-3")}>{mot} ·</span>;
+    couleur = "text-danger";
+  } else if (b === "e" && st === "r") {
+    mot = "Remis";
+    couleur = "text-succes";
+  } else if (b === "e") {
+    mot = "Envoyé";
+    couleur = "text-primaire-texte";
+  } else return null;
+  return <span className={clsx("shrink-0 font-medium", couleur)}>{mot} ·</span>;
 }

@@ -24,6 +24,7 @@
   --danger-doux: #ffe4e8;
   /* Avertissement (quotas proches du seuil) : couleur d'état, jamais décorative. */
   --attention: #b45309;
+  --succes: #15803d;
   --attention-doux: #fef3c7;
   --champ: #f0f2f5;
   --avatar: #dfe3ec;
@@ -72,6 +73,7 @@
   --danger: #fb7185;
   --danger-doux: #3b1520;
   --attention: #fbbf24;
+  --succes: #4ade80;
   --attention-doux: #3a2a0c;
   --champ: #1f2029;
   --avatar: #33354a;
@@ -114,6 +116,7 @@
     --danger: #fb7185;
     --danger-doux: #3b1520;
     --attention: #fbbf24;
+    --succes: #4ade80;
     --attention-doux: #3a2a0c;
     --champ: #1f2029;
     --avatar: #33354a;
@@ -161,6 +164,7 @@
   --color-danger-doux: var(--danger-doux);
   --color-attention: var(--attention);
   --color-attention-doux: var(--attention-doux);
+  --color-succes: var(--succes);
   --color-champ: var(--champ);
   --color-avatar: var(--avatar);
   --color-avatar-icone: var(--avatar-icone);
