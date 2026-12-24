@@ -173,10 +173,20 @@ export class Boite extends DurableObject<Bindings> {
     } catch {
       // Déjà fermée.
     }
-    if (this.connexionsPleines().every((autre) => autre === ws)) this.noterVu(Date.now());
+    this.apresFermeture(ws);
   }
 
   override async webSocketError(ws: WebSocket): Promise<void> {
+    this.apresFermeture(ws);
+  }
+
+  /**
+   * Dernière connexion d'appareil fermée : « vu à » prend cette heure. Une page
+   * Finday seul ne compte pas dans la présence : sa fermeture ne doit pas
+   * dater « vu à » alors que le compte n'était pas en ligne.
+   */
+  private apresFermeture(ws: WebSocket): void {
+    if ((ws.deserializeAttachment() as Attache | null)?.finday) return;
     if (this.connexionsPleines().every((autre) => autre === ws)) this.noterVu(Date.now());
   }
 
@@ -675,6 +685,18 @@ export class Boite extends DurableObject<Bindings> {
         // Fermée entre-temps.
       }
     }
+  }
+
+  /**
+   * Commande du web rangée (docs/FINDAY.md §15) : les appareils connectés, dont
+   * Finday ouverte, la lisent tout de suite. Sans cet avis, Finday au premier
+   * plan dépendait du seul réveil Firebase : réglage « Recevoir les messages
+   * quand Finday est fermée » coupé, ou secret FCM absent, et la commande
+   * attendait le prochain retour dans l'application. Éphémère, sans contenu :
+   * les autres clients l'ignorent.
+   */
+  async signalerCommandeFinday(): Promise<void> {
+    this.diffuser({ t: "finday_attente" });
   }
 
   /** Session fermée (déconnexion, révocation) : ses connexions sont coupées et elle ne retient plus le journal. */

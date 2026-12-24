@@ -18,6 +18,7 @@ import { clesServeur, deposerCoffre, etatCoffre, ouvrirCoffre, supprimerCoffre }
 import { refus } from "../lib/erreurs";
 import {
   annoncesPour,
+  aviserCommandeFinday,
   aviserFinday,
   commandesEnAttente,
   creerCommande,
@@ -121,7 +122,11 @@ finday.post("/commandes", async (c) => {
   await limiter(c, `finday-commande:${utilisateurId}`, 300, 60 * MINUTE);
   await creerCommande(c.env.DB, utilisateurId, id, donnees, maintenant());
   // La commande est rangée : un réveil raté n'est pas une erreur, le téléphone la lira à sa prochaine synchronisation.
-  await reveillerAppareils(c.env, utilisateurId, { type: "finday_commande" }, recuperer, maintenant()).catch(() => undefined);
+  // Finday ouverte l'apprend par sa connexion temps réel, Finday fermée par Firebase : les deux partent ensemble.
+  await Promise.all([
+    aviserCommandeFinday(c.env, utilisateurId),
+    reveillerAppareils(c.env, utilisateurId, { type: "finday_commande" }, recuperer, maintenant()).catch(() => undefined),
+  ]);
   return c.json({ id }, 201);
 });
 

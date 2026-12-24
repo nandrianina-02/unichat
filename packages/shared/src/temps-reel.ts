@@ -399,7 +399,13 @@ export type MessageServeur =
    * (`majLe`) ou retiré (`null`) ; `type` et `bloc` à `null` : tout effacé.
    */
   | { t: "finday_bloc"; type: string | null; bloc: string | null; majLe: number | null }
-  | { t: "finday_commande"; id: string; etat: "faite" | "echec"; motif?: string };
+  | { t: "finday_commande"; id: string; etat: "faite" | "echec"; motif?: string }
+  /**
+   * Une commande du web attend le téléphone (docs/FINDAY.md §15). Envoyé aux
+   * connexions pleines, pas aux pages Finday seul : Finday ouverte lit alors
+   * ses commandes sans attendre Firebase. Les autres clients l'ignorent.
+   */
+  | { t: "finday_attente" };
 
 /** Code de fermeture : la session de l'appareil n'est plus valable. */
 export const FERMETURE_SESSION = 4001;

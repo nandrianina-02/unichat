@@ -465,6 +465,19 @@ export async function aviserFinday(env: Bindings, utilisateurId: string, avis: A
   }
 }
 
+/**
+ * Avis aux appareils connectés qu'une commande attend (docs/FINDAY.md §15). Il
+ * double le réveil Firebase, qui reste la voie de Finday fermée ; comme lui,
+ * son échec ne fait jamais échouer la route.
+ */
+export async function aviserCommandeFinday(env: Bindings, utilisateurId: string): Promise<void> {
+  try {
+    await env.BOITE.get(env.BOITE.idFromName(utilisateurId)).signalerCommandeFinday();
+  } catch (erreur) {
+    console.warn("avis de commande Finday non transmis", erreur instanceof Error ? erreur.name : "inconnu");
+  }
+}
+
 /** Tâche planifiée : les commandes sans réponse depuis 24 h expirent ; les anciennes sont oubliées après 30 jours. */
 export async function expirerCommandes(db: D1Database, maintenant: number): Promise<void> {
   await db.batch([

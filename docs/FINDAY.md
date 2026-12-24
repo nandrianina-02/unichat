@@ -190,7 +190,9 @@ le téléphone, qui mène à la liste des appareils connectés.
 Déroulé :
 1. Le web tire `id` (UUID v4), chiffre, `POST /api/finday/commandes`.
 2. Le serveur range la commande (`attente`) et réveille les appareils Finday
-   du compte par Firebase : données `{ "type": "finday_commande" }`.
+   du compte par Firebase : données `{ "type": "finday_commande" }`. Il envoie
+   aussi `{ "t": "finday_attente" }` aux connexions temps réel pleines du
+   compte (section 15) : Finday ouverte lit la commande sans attendre Firebase.
 3. Finday lit `GET /api/finday/commandes`, déchiffre, envoie le SMS avec la
    SIM demandée (`sim`, sinon la SIM par défaut), puis
    `POST /api/finday/commandes/:id` avec `{ "etat": "faite" }` ou
@@ -789,6 +791,16 @@ compte (voir plus bas) : les appareils UniChat et Finday n'en ont pas l'usage.
   après le `POST /commandes/:id` qui clôt la commande (`motif` absent s'il n'y
   en a pas ; un rejeu du même résultat n'avise pas).
 
+Avis aux connexions **pleines** du compte (appareils UniChat et Finday), jamais
+aux pages Finday seul :
+
+- `{ "t": "finday_attente" }` après chaque `POST /commandes` : une commande
+  attend le téléphone. Finday ouverte lit alors `GET /commandes` tout de suite ;
+  sans cet avis, elle dépendait du seul réveil Firebase (réglage « Recevoir les
+  messages quand Finday est fermée » coupé, ou secret FCM absent : la commande
+  attendait le retour suivant dans l'application). Finday relit aussi ses
+  commandes à chaque reconnexion. Les autres clients ignorent ce message.
+
 Aucun contenu, aucun nom de correspondant : seulement les noms de blocs
 (déjà opaques) et l'état. Un échec de l'avis n'empêche jamais la réponse de la
 route (le dépôt est fait, le web le verra à sa relecture de secours).
@@ -798,7 +810,11 @@ La page `/finday` ouvre une connexion temps réel en mode **Finday seul**
 `finday_*`, n'acquitte rien, ne retient pas le journal et ne compte pas dans
 la présence (« en ligne ») du compte. Avec la connexion ouverte, la relecture
 de secours passe à 2 minutes ; connexion perdue, elle revient à 20-30 s et la
-connexion est rouverte avec un délai croissant. À chaque avis `finday_bloc`,
+connexion est rouverte avec un délai croissant. Le web tient la connexion pour
+perdue quand un maintien (`ping`, toutes les 25 s) reste sans aucune trame en
+retour jusqu'au suivant, et la vérifie aussitôt au retour de l'onglet au premier
+plan ou du réseau (un `ping` doit recevoir une réponse en 5 s) : une connexion à
+demi fermée (veille, changement de réseau) ne passe plus pour ouverte. À chaque avis `finday_bloc`,
 le web relit les blocs signalés (regroupés sur 300 ms), pas tout.
 
 Le suivi d'une commande (`GET /commandes/:id` toutes les 3 s) reste en

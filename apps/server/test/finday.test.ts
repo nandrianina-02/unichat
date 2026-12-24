@@ -566,4 +566,33 @@ describe("Finday : avis temps réel et motif d'échec", () => {
     expect(fait.motif).toBeUndefined();
     expect((await json<SuiviCommandeFinday>(await ana.appareil.appel(`/api/finday/commandes/${autre.id}`))).motif).toBeNull();
   });
+
+  it("une commande avise aussitôt les connexions pleines du compte (Finday ouverte), ni les pages Finday seul ni les autres comptes", async () => {
+    const { ana, bob } = await equipe();
+    const page = await pageFinday(ana);
+    const telephone = await ana.appareil.tempsReel();
+    const autreCompte = await bob.appareil.tempsReel();
+    if (telephone.refus !== null || autreCompte.refus !== null) throw new Error("connexion refusée");
+    const { r } = await nouvelle(ana);
+    expect(r.status).toBe(201);
+    const avis = await telephone.attendre((m): m is Extract<MessageServeur, { t: "finday_attente" }> => m.t === "finday_attente");
+    // Aucun contenu : ni identifiant ni données de la commande.
+    expect(avis).toEqual({ t: "finday_attente" });
+    await pause(150);
+    expect(page.recus.some((m) => m.t === "finday_attente")).toBe(false);
+    expect(autreCompte.recus.some((m) => m.t === "finday_attente")).toBe(false);
+  });
+
+  it("fermer une page Finday seul ne date pas « vu à » : elle ne compte pas dans la présence", async () => {
+    const { ana } = await equipe();
+    const page = await pageFinday(ana);
+    page.ws.close(1000);
+    await page.fermeture;
+    await pause(150);
+    const pleine = await ana.appareil.tempsReel();
+    if (pleine.refus !== null) throw new Error("connexion refusée");
+    pleine.envoyer({ t: "presence", de: ana.id });
+    const presence = await pleine.attendre((m): m is Extract<MessageServeur, { t: "presence" }> => m.t === "presence" && m.de === ana.id);
+    expect(presence.vuLe).toBeNull();
+  });
 });
