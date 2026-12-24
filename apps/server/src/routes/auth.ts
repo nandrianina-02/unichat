@@ -204,7 +204,7 @@ auth.post("/telephone/verifier", async (c) => {
   const { demande, code, appareil } = await corpsJson(c, schemaConnexionTelephone);
   // Sur le web, la session part en cookie : la demande doit venir d'UniChat
   // lui-même, pas d'une page tierce qui ouvrirait sa propre session ici.
-  if (!appareil && c.req.header("Origin") !== new URL(c.req.url).origin) throw refus.interdit("Origine refusée.");
+  if (!appareil && c.req.header("Origin") !== new URL(c.req.url).origin) throw refus.interdit("Origine refusée.", "origine_refusee");
   await limiter(c, `connexion-tel-code:${ip(c)}`, 30, 10 * MINUTE);
   const { recuperer, maintenant: horloge } = c.get("deps");
   const maintenant = horloge();

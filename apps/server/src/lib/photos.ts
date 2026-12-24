@@ -38,19 +38,19 @@ export async function enregistrerPhoto(
 /** Photo préparée par le navigateur (640 et 128 px), envoyée en formulaire : vérifiée avant d'être gardée. */
 export async function lirePhotoEnvoyee(requete: Request): Promise<{ grande: Uint8Array; petite: Uint8Array; type: TypeImage }> {
   const brut = await lireCorpsBorne(requete, LIMITES.photoGrande + LIMITES.photoPetite + 4096);
-  if (!brut) throw refus.requete("Photo trop lourde.");
+  if (!brut) throw refus.requete("Photo trop lourde.", "photo_trop_lourde");
   let corps: FormData;
   try {
     corps = await new Response(brut, { headers: { "Content-Type": requete.headers.get("Content-Type") ?? "" } }).formData();
   } catch {
-    throw refus.requete("Envoi de photo invalide.");
+    throw refus.requete("Envoi de photo invalide.", "photo_invalide");
   }
   const fichiers = [corps.get("grande"), corps.get("petite")];
-  if (!fichiers.every((f): f is File => f instanceof File)) throw refus.requete("Photo manquante.");
+  if (!fichiers.every((f): f is File => f instanceof File)) throw refus.requete("Photo manquante.", "photo_manquante");
   const [grande, petite] = await Promise.all(fichiers.map(async (f) => new Uint8Array(await f.arrayBuffer())));
-  if (grande!.length > LIMITES.photoGrande || petite!.length > LIMITES.photoPetite) throw refus.requete("Photo trop lourde.");
+  if (grande!.length > LIMITES.photoGrande || petite!.length > LIMITES.photoPetite) throw refus.requete("Photo trop lourde.", "photo_trop_lourde");
   const type = typeImage(grande!);
-  if (!type || typeImage(petite!) !== type) throw refus.requete("Format d'image non pris en charge.");
+  if (!type || typeImage(petite!) !== type) throw refus.requete("Format d'image non pris en charge.", "photo_format");
   return { grande: grande!, petite: petite!, type };
 }
 

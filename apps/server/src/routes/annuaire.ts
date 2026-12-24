@@ -39,7 +39,7 @@ personnes.use("*", exigerSession);
 
 personnes.get("/:id", async (c) => {
   const resultat = await carte(c.env.DB, c.req.param("id"), c.get("session").utilisateur_id);
-  if (!resultat) throw refus.introuvable("Cette personne n'existe pas ou plus.");
+  if (!resultat) throw refus.introuvable("Cette personne n'existe pas ou plus.", "personne_introuvable");
   return c.json(resultat);
 });
 
@@ -59,7 +59,7 @@ personnes.get("/:id/photo", async (c) => {
     .first<{ version: string; type: string; image: number[] | ArrayBuffer; visibilite_photo: Visibilite; relation: number }>();
   // Même réponse qu'une photo absente : on ne révèle pas qu'elle existe.
   if (!ligne || !visible(ligne.visibilite_photo, lecteur === cible, ligne.relation === 1)) {
-    throw refus.introuvable("Photo introuvable.");
+    throw refus.introuvable("Photo introuvable.", "photo_introuvable");
   }
   const etiquette = `"${ligne.version}-${colonne}"`;
   const enTetes = {
@@ -82,13 +82,13 @@ contacts.get("/", async (c) => {
 contacts.post("/", async (c) => {
   const { id } = await corpsJson(c, schemaAjoutContact);
   const proprietaire = c.get("session").utilisateur_id;
-  if (id === proprietaire) throw refus.requete("Vous ne pouvez pas vous ajouter vous-même.");
+  if (id === proprietaire) throw refus.requete("Vous ne pouvez pas vous ajouter vous-même.", "ajout_soi_meme");
   const personne = await carte(c.env.DB, id, proprietaire);
-  if (!personne) throw refus.introuvable("Cette personne n'existe pas ou plus.");
+  if (!personne) throw refus.introuvable("Cette personne n'existe pas ou plus.", "personne_introuvable");
   const total = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM contacts WHERE proprietaire_id = ?1")
     .bind(proprietaire)
     .first<{ n: number }>();
-  if ((total?.n ?? 0) >= LIMITES.contacts) throw refus.requete(`${LIMITES.contacts} contacts au maximum.`);
+  if ((total?.n ?? 0) >= LIMITES.contacts) throw refus.requete(`${LIMITES.contacts} contacts au maximum.`, "contacts_max", { maximum: LIMITES.contacts });
   await c.env.DB.prepare("INSERT OR IGNORE INTO contacts (proprietaire_id, contact_id, ajoute_le) VALUES (?1, ?2, ?3)")
     .bind(proprietaire, id, c.get("deps").maintenant())
     .run();

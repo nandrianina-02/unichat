@@ -13,17 +13,17 @@ import { COOKIE_SESSION } from "./outils";
  */
 export async function ouvrirTempsReel(c: Context<AppEnv>): Promise<Response> {
   if (c.req.header("Upgrade")?.toLowerCase() !== "websocket") {
-    return c.json({ erreur: "websocket_attendu", message: "Connexion WebSocket attendue." }, 426);
+    return c.json({ erreur: "websocket_attendu", code: "websocket_attendu", message: "Connexion WebSocket attendue." }, 426);
   }
   const porteur = /^Bearer\s+(\S+)$/i.exec(c.req.header("Authorization") ?? "")?.[1];
   const jeton = porteur ?? getCookie(c, COOKIE_SESSION, "host");
-  if (!jeton) return c.json({ erreur: "non_connecte", message: "Connectez-vous pour continuer." }, 401);
+  if (!jeton) return c.json({ erreur: "non_connecte", code: "non_connecte", message: "Connectez-vous pour continuer." }, 401);
   if (!porteur && c.req.header("Origin") !== new URL(c.req.url).origin) {
-    return c.json({ erreur: "interdit", message: "Connexion refusée : elle ne vient pas d'UniChat." }, 403);
+    return c.json({ erreur: "interdit", code: "origine_refusee", message: "Connexion refusée : elle ne vient pas d'UniChat." }, 403);
   }
 
   const resultat = await verifierSession(c.env.DB, jeton, c.get("deps").maintenant(), { renouveler: false });
-  if (resultat.etat !== "valide") return c.json({ erreur: "non_connecte", message: "Session fermée." }, 401);
+  if (resultat.etat !== "valide") return c.json({ erreur: "non_connecte", code: "session_fermee", message: "Session fermée." }, 401);
 
   const s = resultat.session;
   const boite = c.env.BOITE.get(c.env.BOITE.idFromName(s.utilisateur_id));

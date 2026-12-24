@@ -65,7 +65,7 @@ moi.delete("/", async (c) => {
   if (!u) throw refus.nonConnecte();
   // Recopier son nom d'utilisateur : une suppression ne part pas d'un clic égaré.
   if (!u.pseudo || confirmation !== u.pseudo) {
-    throw refus.requete("Le nom d'utilisateur saisi ne correspond pas à votre compte.");
+    throw refus.requete("Le nom d'utilisateur saisi ne correspond pas à votre compte.", "confirmation_incorrecte");
   }
   await supprimerCompte(c.env, u.id);
   effacerCookie(c, COOKIE_SESSION);
@@ -123,7 +123,7 @@ moi.patch("/", async (c) => {
   try {
     await c.env.DB.batch(instructions);
   } catch (erreur) {
-    if (String(erreur).includes("UNIQUE")) throw refus.conflit("Ce nom d'utilisateur est déjà pris.");
+    if (String(erreur).includes("UNIQUE")) throw refus.conflit("Ce nom d'utilisateur est déjà pris.", "pseudo_pris");
     throw erreur;
   }
   return c.json(await moiActuel(c));
@@ -187,7 +187,7 @@ moi.post("/telephones/verifier", async (c) => {
 
 moi.delete("/telephones/:numero", async (c) => {
   const numero = normaliserTelephone(decodeURIComponent(c.req.param("numero")));
-  if (!numero) throw refus.requete(MESSAGE_TELEPHONE);
+  if (!numero) throw refus.requete(MESSAGE_TELEPHONE, "numero_invalide");
   if (await retirerTelephoneSecondaire(c.env.DB, c.get("session").utilisateur_id, numero)) await evenement(c, "telephone_retire").run();
   return c.json(await moiActuel(c));
 });

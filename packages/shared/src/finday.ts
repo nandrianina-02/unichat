@@ -379,6 +379,7 @@ export interface OuvertureCoffreFinday {
 /** Corps de la réponse 403 `code_incorrect`. */
 export interface RefusCoffreFinday {
   erreur: "code_incorrect";
+  code: "code_incorrect";
   message: string;
   essaisRestants: number;
 }

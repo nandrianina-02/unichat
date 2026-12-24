@@ -2,7 +2,7 @@ import type { Context } from "hono";
 import { setCookie } from "hono/cookie";
 import type { z } from "zod";
 import { CONNEXION_RECENTE } from "@unichat/shared";
-import { Refus, refus } from "../lib/erreurs";
+import { Refus, refus, refusValidation } from "../lib/erreurs";
 import { autoriser } from "../lib/limites";
 import { DUREES } from "../lib/sessions";
 import type { AppEnv } from "../types";
@@ -64,9 +64,9 @@ export async function corpsJson<S extends z.ZodType>(c: Context<AppEnv>, schema:
   try {
     brut = await c.req.json();
   } catch {
-    throw refus.requete("Corps de requête invalide.");
+    throw refus.requete("Corps de requête invalide.", "corps_invalide");
   }
   const resultat = schema.safeParse(brut);
-  if (!resultat.success) throw refus.requete(resultat.error.issues[0]?.message ?? "Requête invalide.");
+  if (!resultat.success) throw refusValidation(resultat.error.issues[0]);
   return resultat.data;
 }

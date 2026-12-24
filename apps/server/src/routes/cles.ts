@@ -104,7 +104,7 @@ cles.post("/identite", async (c) => {
   const moi = session.utilisateur_id;
   const maintenant = c.get("deps").maintenant();
   await limiter(c, `cles:${moi}`, 20, 60 * MINUTE);
-  if (await appareilDeLaSession(c.env.DB, session)) throw refus.conflit("Cet appareil a déjà ses clés.");
+  if (await appareilDeLaSession(c.env.DB, session)) throw refus.conflit("Cet appareil a déjà ses clés.", "cles_deja_presentes");
 
   const { identite, appareil } = corps;
   await c.env.DB.prepare(
@@ -186,7 +186,7 @@ cles.post("/uniques", async (c) => {
   const session = c.get("session");
   await limiter(c, `cles:${session.utilisateur_id}`, 20, 60 * MINUTE);
   const appareil = await appareilDeLaSession(c.env.DB, session);
-  if (!appareil) throw new Refus(404, "appareil_inconnu", "Cet appareil n'a pas encore ses clés.");
+  if (!appareil) throw new Refus(404, "appareil_inconnu", "Cet appareil n'a pas encore ses clés.", "appareil_sans_cles");
   const { n } = (await c.env.DB.prepare("SELECT COUNT(*) AS n FROM cles_uniques WHERE utilisateur_id = ?1 AND numero = ?2")
     .bind(appareil.utilisateur_id, appareil.numero)
     .first<{ n: number }>())!;
@@ -205,7 +205,7 @@ cles.put("/signee", async (c) => {
   )
     .bind(cleSignee.id, cleSignee.cle, cleSignee.signature, c.get("deps").maintenant(), session.id)
     .run();
-  if (resultat.meta.changes === 0) throw new Refus(404, "appareil_inconnu", "Cet appareil n'a pas encore ses clés.");
+  if (resultat.meta.changes === 0) throw new Refus(404, "appareil_inconnu", "Cet appareil n'a pas encore ses clés.", "appareil_sans_cles");
   return c.json(await etat(c.env.DB, session));
 });
 
@@ -342,7 +342,7 @@ cles.post("/liaisons", async (c) => {
   if (role === "donneur") await exigerAppareilInscrit(c);
   else {
     const identite = await c.env.DB.prepare("SELECT 1 AS ok FROM identites WHERE utilisateur_id = ?1").bind(session.utilisateur_id).first();
-    if (!identite) throw refus.conflit("Votre compte n'a pas encore de clés : cet appareil peut les créer lui-même.");
+    if (!identite) throw refus.conflit("Votre compte n'a pas encore de clés : cet appareil peut les créer lui-même.", "compte_sans_cles");
   }
   const maintenant = c.get("deps").maintenant();
   const canal = aleatoire(16);
@@ -369,20 +369,20 @@ cles.post("/liaisons/:canal/reponse", async (c) => {
   const { cle, preuve, cles: scellees } = await corpsJson(c, schemaReponseLiaison);
   const l = await liaisonDuCompte(c, c.req.param("canal"));
   const session = c.get("session");
-  if (session.id === l.createur_session) throw refus.requete("Lisez ce code avec votre autre appareil.");
-  if (l.reponse_session) throw refus.conflit("Ce code a déjà été lu par un autre appareil. Affichez-en un nouveau.");
+  if (session.id === l.createur_session) throw refus.requete("Lisez ce code avec votre autre appareil.", "liaison_meme_appareil");
+  if (l.reponse_session) throw refus.conflit("Ce code a déjà été lu par un autre appareil. Affichez-en un nouveau.", "liaison_deja_lue");
   const role = roleOppose(l.createur_role);
   if (role === "donneur") {
     await exigerAppareilInscrit(c);
-    if (!scellees) throw refus.requete("Les clés à transmettre manquent.");
-  } else if (scellees) throw refus.requete("Cet appareil n'a pas de clés à transmettre.");
+    if (!scellees) throw refus.requete("Les clés à transmettre manquent.", "liaison_cles_manquantes");
+  } else if (scellees) throw refus.requete("Cet appareil n'a pas de clés à transmettre.", "liaison_sans_cles");
   const { meta } = await c.env.DB.prepare(
     `UPDATE liaisons SET reponse_session = ?1, reponse_cle = ?2, reponse_preuve = ?3, cles = ?4
      WHERE canal = ?5 AND reponse_session IS NULL`,
   )
     .bind(session.id, cle, preuve, scellees ?? null, l.canal)
     .run();
-  if (meta.changes === 0) throw refus.conflit("Ce code a déjà été lu par un autre appareil. Affichez-en un nouveau.");
+  if (meta.changes === 0) throw refus.conflit("Ce code a déjà été lu par un autre appareil. Affichez-en un nouveau.", "liaison_deja_lue");
   return c.json(await etatLiaison(c.env.DB, { ...l, reponse_session: session.id, reponse_cle: cle, reponse_preuve: preuve, cles: scellees ?? null }, session.id));
 });
 
@@ -391,8 +391,8 @@ cles.post("/liaisons/:canal/cles", async (c) => {
   const { cles: scellees } = await corpsJson(c, schemaClesLiaison);
   const l = await liaisonDuCompte(c, c.req.param("canal"));
   const session = c.get("session");
-  if (session.id !== l.createur_session || l.createur_role !== "donneur") throw refus.interdit("Seul l'appareil qui a affiché ce code transmet les clés.");
-  if (!l.reponse_session) throw refus.conflit("Aucun appareil n'a encore lu ce code.");
+  if (session.id !== l.createur_session || l.createur_role !== "donneur") throw refus.interdit("Seul l'appareil qui a affiché ce code transmet les clés.", "liaison_donneur_seul");
+  if (!l.reponse_session) throw refus.conflit("Aucun appareil n'a encore lu ce code.", "liaison_non_lue");
   await exigerAppareilInscrit(c);
   await c.env.DB.prepare("UPDATE liaisons SET cles = ?1 WHERE canal = ?2 AND cles IS NULL").bind(scellees, l.canal).run();
   return c.json(await etatLiaison(c.env.DB, { ...l, cles: l.cles ?? scellees }, session.id));
@@ -408,9 +408,9 @@ cles.post("/appareil", async (c) => {
   const l = await liaisonDuCompte(c, canal, LIAISON.inscription);
   const session = c.get("session");
   const receveur = l.createur_role === "receveur" ? l.createur_session : l.reponse_session;
-  if (session.id !== receveur) throw refus.interdit("Cette liaison concerne un autre appareil.");
-  if (!l.cles) throw refus.conflit("Les clés n'ont pas encore été transmises.");
-  if (l.utilise_le) throw refus.conflit("Cette liaison a déjà servi.");
+  if (session.id !== receveur) throw refus.interdit("Cette liaison concerne un autre appareil.", "liaison_autre_appareil");
+  if (!l.cles) throw refus.conflit("Les clés n'ont pas encore été transmises.", "liaison_cles_attendues");
+  if (l.utilise_le) throw refus.conflit("Cette liaison a déjà servi.", "liaison_utilisee");
   const maintenant = c.get("deps").maintenant();
   await c.env.DB.batch([
     c.env.DB.prepare("UPDATE liaisons SET utilise_le = ?1 WHERE canal = ?2").bind(maintenant, l.canal),
@@ -440,16 +440,18 @@ const receveurDe = (l: LigneLiaison) => (l.createur_role === "receveur" ? l.crea
  */
 async function liaisonHistorique(c: Context<AppEnv>, role: "donneur" | "receveur"): Promise<LigneLiaison> {
   const l = await liaisonDuCompte(c, c.req.param("canal") ?? "", HISTORIQUE.duree);
-  if (!l.utilise_le) throw refus.conflit("La liaison n'est pas terminée.");
+  if (!l.utilise_le) throw refus.conflit("La liaison n'est pas terminée.", "liaison_inachevee");
   if (c.get("session").id !== (role === "donneur" ? donneurDe(l) : receveurDe(l))) {
-    throw refus.interdit(role === "donneur" ? "Seul l'appareil qui a transmis les clés dépose l'historique." : "Cet historique est destiné à un autre appareil.");
+    throw role === "donneur"
+      ? refus.interdit("Seul l'appareil qui a transmis les clés dépose l'historique.", "historique_donneur_seul")
+      : refus.interdit("Cet historique est destiné à un autre appareil.", "historique_autre_appareil");
   }
   return l;
 }
 
 function indiceMorceau(c: Context<AppEnv>): number {
   const indice = Number(c.req.param("indice"));
-  if (!Number.isInteger(indice) || indice < 0 || indice >= HISTORIQUE.morceauxMax) throw refus.requete("Morceau d'historique inconnu.");
+  if (!Number.isInteger(indice) || indice < 0 || indice >= HISTORIQUE.morceauxMax) throw refus.requete("Morceau d'historique inconnu.", "morceau_invalide");
   return indice;
 }
 
@@ -457,12 +459,12 @@ function indiceMorceau(c: Context<AppEnv>): number {
 cles.put("/liaisons/:canal/historique/:indice", async (c) => {
   const l = await liaisonHistorique(c, "donneur");
   const indice = indiceMorceau(c);
-  if (l.historique_morceaux !== null) throw refus.conflit("L'historique a déjà été déposé.");
+  if (l.historique_morceaux !== null) throw refus.conflit("L'historique a déjà été déposé.", "historique_deja_depose");
   await limiter(c, `historique:${l.utilisateur_id}`, 4 * HISTORIQUE.morceauxMax, 60 * MINUTE);
   const corps = await lireCorpsBorne(c.req.raw, Math.ceil((HISTORIQUE.morceau * 4) / 3));
   if (!corps) throw new Refus(413, "trop_gros", "Morceau d'historique trop gros.");
   const lu = schemaMorceauHistorique.safeParse(new TextDecoder().decode(corps));
-  if (!lu.success) throw refus.requete(lu.error.issues[0]?.message ?? "Morceau d'historique invalide.");
+  if (!lu.success) throw refus.requete(lu.error.issues[0]?.message ?? "Morceau d'historique invalide.", "historique_invalide");
   await c.env.DB.prepare("INSERT OR REPLACE INTO morceaux_historique (canal, indice, donnees) VALUES (?1, ?2, ?3)").bind(l.canal, indice, lu.data).run();
   return c.body(null, 204);
 });
@@ -471,11 +473,11 @@ cles.put("/liaisons/:canal/historique/:indice", async (c) => {
 cles.post("/liaisons/:canal/historique", async (c) => {
   const { morceaux, cle } = await corpsJson(c, schemaFinHistorique);
   const l = await liaisonHistorique(c, "donneur");
-  if (l.historique_morceaux !== null) throw refus.conflit("L'historique a déjà été déposé.");
+  if (l.historique_morceaux !== null) throw refus.conflit("L'historique a déjà été déposé.", "historique_deja_depose");
   const presents = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM morceaux_historique WHERE canal = ?1 AND indice < ?2")
     .bind(l.canal, morceaux)
     .first<{ n: number }>();
-  if ((presents?.n ?? 0) !== morceaux) throw refus.conflit("Des morceaux de l'historique manquent. Recommencez l'envoi.");
+  if ((presents?.n ?? 0) !== morceaux) throw refus.conflit("Des morceaux de l'historique manquent. Recommencez l'envoi.", "historique_incomplet");
   await c.env.DB.prepare("UPDATE liaisons SET historique_morceaux = ?1, historique_cle = ?2 WHERE canal = ?3")
     .bind(morceaux, cle ?? null, l.canal)
     .run();

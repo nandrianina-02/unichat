@@ -36,7 +36,7 @@ const INCONNUE = "Cette connexion n'existe plus. Affichez un nouveau code.";
 connexionQr.post("/", async (c) => {
   // Le cookie de session sera posé par un sondage plus tard : la demande doit
   // venir d'UniChat lui-même, pas d'une page tierce (même garde que le code SMS).
-  if (c.req.header("Origin") !== new URL(c.req.url).origin) throw refus.interdit("Origine refusée.");
+  if (c.req.header("Origin") !== new URL(c.req.url).origin) throw refus.interdit("Origine refusée.", "origine_refusee");
   await limiter(c, `connexion-qr:${ip(c)}`, 20, 10 * MINUTE);
   const maintenant = c.get("deps").maintenant();
   const canal = aleatoire(16);

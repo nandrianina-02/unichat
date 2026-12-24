@@ -18,8 +18,8 @@ blocages.post("/", async (c) => {
   const { id } = await corpsJson(c, schemaBlocage);
   const moi = c.get("session").utilisateur_id;
   await limiter(c, `blocage:${moi}`, 60, 60 * MINUTE);
-  if (id === moi) throw refus.requete("Vous ne pouvez pas vous bloquer vous-même.");
-  if (!(await carte(c.env.DB, id, moi))) throw refus.introuvable("Cette personne n'existe pas ou plus.");
+  if (id === moi) throw refus.requete("Vous ne pouvez pas vous bloquer vous-même.", "blocage_soi_meme");
+  if (!(await carte(c.env.DB, id, moi))) throw refus.introuvable("Cette personne n'existe pas ou plus.", "personne_introuvable");
   const maintenant = c.get("deps").maintenant();
   await c.env.DB.prepare("INSERT OR IGNORE INTO blocages (bloqueur_id, bloque_id, bloque_le) VALUES (?1, ?2, ?3)")
     .bind(moi, id, maintenant)
@@ -34,7 +34,7 @@ blocages.delete("/:id", async (c) => {
   const { meta } = await c.env.DB.prepare("DELETE FROM blocages WHERE bloqueur_id = ?1 AND bloque_id = ?2").bind(moi, id).run();
   if (meta.changes > 0) await annoncerBlocage(c.env, moi, id, false, c.get("deps").maintenant());
   const resultat = await carte(c.env.DB, id, moi);
-  if (!resultat) throw refus.introuvable("Cette personne n'existe pas ou plus.");
+  if (!resultat) throw refus.introuvable("Cette personne n'existe pas ou plus.", "personne_introuvable");
   return c.json(resultat);
 });
 
@@ -53,14 +53,14 @@ signalements.post("/", async (c) => {
   const maintenant = c.get("deps").maintenant();
 
   if (s.type === "personne") {
-    if (s.cible === moi) throw refus.requete("Vous ne pouvez pas vous signaler vous-même.");
-    if (!(await carte(c.env.DB, s.cible, moi))) throw refus.introuvable("Cette personne n'existe pas ou plus.");
+    if (s.cible === moi) throw refus.requete("Vous ne pouvez pas vous signaler vous-même.", "signalement_soi_meme");
+    if (!(await carte(c.env.DB, s.cible, moi))) throw refus.introuvable("Cette personne n'existe pas ou plus.", "personne_introuvable");
     // On ne joint que des messages de la personne signalée, jamais ceux d'un tiers.
-    if (s.messages.some((m) => m.de !== s.cible)) throw refus.requete("Seuls les messages de cette personne peuvent être joints.");
+    if (s.messages.some((m) => m.de !== s.cible)) throw refus.requete("Seuls les messages de cette personne peuvent être joints.", "signalement_messages_autrui");
   } else {
     const groupe = await c.env.DB.prepare("SELECT 1 AS ok FROM groupes WHERE id = ?1").bind(s.cible).first();
-    if (!groupe) throw refus.introuvable("Ce groupe n'existe plus.");
-    if (s.messages.some((m) => m.de === moi)) throw refus.requete("Vos propres messages ne peuvent pas être joints.");
+    if (!groupe) throw refus.introuvable("Ce groupe n'existe plus.", "groupe_introuvable");
+    if (s.messages.some((m) => m.de === moi)) throw refus.requete("Vos propres messages ne peuvent pas être joints.", "signalement_propres_messages");
   }
 
   const requetes = [

@@ -406,7 +406,7 @@ export async function creerCommande(db: D1Database, utilisateurId: string, id: s
     .bind(id, utilisateurId, donnees, maintenant)
     .run();
   // Même identifiant déjà pris (rejeu, ou celui d'un autre compte) : on ne l'écrase jamais.
-  if (meta.changes === 0) throw new Refus(409, "conflit", "Cette commande existe déjà.");
+  if (meta.changes === 0) throw new Refus(409, "conflit", "Cette commande existe déjà.", "commande_existante");
 }
 
 export async function commandesEnAttente(db: D1Database, utilisateurId: string, maintenant: number): Promise<CommandeFinday[]> {
@@ -441,9 +441,9 @@ export async function enregistrerResultat(
   maintenant: number,
 ): Promise<boolean> {
   const suivi = await suivreCommande(db, utilisateurId, id, maintenant);
-  if (!suivi) throw new Refus(404, "introuvable", "Commande inconnue.");
+  if (!suivi) throw new Refus(404, "introuvable", "Commande inconnue.", "commande_inconnue");
   if (suivi.etat === resultat.etat) return false;
-  if (suivi.etat !== "attente") throw new Refus(409, "conflit", "Cette commande est déjà clôturée.");
+  if (suivi.etat !== "attente") throw new Refus(409, "conflit", "Cette commande est déjà clôturée.", "commande_cloturee");
   const motif = resultat.etat === "echec" ? (resultat.motif ?? null) : null;
   const { meta } = await db
     .prepare("UPDATE finday_commandes SET etat = ?1, traitee_le = ?2, motif = ?3 WHERE id = ?4 AND utilisateur_id = ?5 AND etat = 'attente'")

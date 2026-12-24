@@ -49,7 +49,7 @@ const schemaListe = z.object({
 function cible(c: Context<AppEnv>): { type: TypeSyncFinday; bloc: string } {
   const type = schemaTypeSyncFinday.safeParse(c.req.param("type"));
   const bloc = schemaBlocFinday.safeParse(c.req.param("bloc"));
-  if (!type.success || !bloc.success) throw refus.requete("Type ou bloc invalide.");
+  if (!type.success || !bloc.success) throw refus.requete("Type ou bloc invalide.", "bloc_invalide");
   return { type: type.data, bloc: bloc.data };
 }
 
@@ -71,14 +71,14 @@ finday.get("/annonces", async (c) => {
 
 finday.get("/sync", async (c) => {
   const q = schemaListe.safeParse(c.req.query());
-  if (!q.success) throw refus.requete("Paramètres invalides.");
+  if (!q.success) throw refus.requete("Paramètres invalides.", "parametres_invalides");
   return c.json({ blocs: await listerBlocs(c.env.DB, c.get("session").utilisateur_id, q.data.type ?? null, q.data.depuis) });
 });
 
 finday.get("/sync/:type/:bloc", async (c) => {
   const { type, bloc } = cible(c);
   const l = await lireBloc(c.env.DB, c.get("session").utilisateur_id, type, bloc);
-  if (!l) throw refus.introuvable("Bloc inconnu.");
+  if (!l) throw refus.introuvable("Bloc inconnu.", "bloc_inconnu");
   return c.json(l);
 });
 
@@ -131,15 +131,15 @@ finday.get("/commandes", async (c) => {
 
 finday.get("/commandes/:id", async (c) => {
   const id = z.string().uuid().safeParse(c.req.param("id"));
-  if (!id.success) throw refus.introuvable("Commande inconnue.");
+  if (!id.success) throw refus.introuvable("Commande inconnue.", "commande_inconnue");
   const suivi = await suivreCommande(c.env.DB, c.get("session").utilisateur_id, id.data, c.get("deps").maintenant());
-  if (!suivi) throw refus.introuvable("Commande inconnue.");
+  if (!suivi) throw refus.introuvable("Commande inconnue.", "commande_inconnue");
   return c.json(suivi);
 });
 
 finday.post("/commandes/:id", async (c) => {
   const id = z.string().uuid().safeParse(c.req.param("id"));
-  if (!id.success) throw refus.introuvable("Commande inconnue.");
+  if (!id.success) throw refus.introuvable("Commande inconnue.", "commande_inconnue");
   const resultat = await corpsJson(c, schemaResultatCommandeFinday);
   const utilisateurId = c.get("session").utilisateur_id;
   if (await enregistrerResultat(c.env.DB, utilisateurId, id.data, resultat, c.get("deps").maintenant())) {
@@ -178,6 +178,7 @@ finday.post("/coffre/ouvrir", async (c) => {
   }
   const refusCode: RefusCoffreFinday = {
     erreur: "code_incorrect",
+    code: "code_incorrect",
     message:
       r.essaisRestants > 0
         ? `Code incorrect. ${r.essaisRestants === 1 ? "Dernier essai" : `Encore ${r.essaisRestants} essais`} avant que la sauvegarde ne puisse plus être ouverte.`

@@ -6,7 +6,7 @@ import {
   schemaMajGroupe,
   type Groupe,
 } from "@unichat/shared";
-import { refus } from "../lib/erreurs";
+import { Refus, refus } from "../lib/erreurs";
 import { annoncer, garantirAdmin, groupePour, membresDe } from "../lib/groupes";
 import { enregistrerPhotoGroupe, lirePhotoEnvoyee, supprimerPhotoGroupe } from "../lib/photos";
 import { versOctets } from "../lib/images";
@@ -26,7 +26,7 @@ async function verifierContacts(db: D1Database, proprietaire: string, ids: strin
     )
     .bind(proprietaire, JSON.stringify(ids))
     .first<{ n: number }>();
-  if ((ligne?.n ?? 0) !== ids.length) throw refus.requete("Vous ne pouvez ajouter que des personnes de vos contacts.");
+  if ((ligne?.n ?? 0) !== ids.length) throw refus.requete("Vous ne pouvez ajouter que des personnes de vos contacts.", "membres_hors_contacts");
   // Une personne qui m'a bloqué ne peut pas être ajoutée par moi ; le message ne dit pas pourquoi.
   const bloqueur = await db
     .prepare(
@@ -35,7 +35,7 @@ async function verifierContacts(db: D1Database, proprietaire: string, ids: strin
     )
     .bind(proprietaire, JSON.stringify(ids))
     .first<{ nom: string }>();
-  if (bloqueur) throw refus.interdit(`${bloqueur.nom} ne peut pas être ajouté à ce groupe.`);
+  if (bloqueur) throw new Refus(403, "interdit", `${bloqueur.nom} ne peut pas être ajouté à ce groupe.`, "membre_bloque", { nom: bloqueur.nom });
   // Réglage « Mes contacts » : seules les personnes qu'elle a ajoutées peuvent l'inviter directement.
   const reserve = await db
     .prepare(
@@ -46,13 +46,19 @@ async function verifierContacts(db: D1Database, proprietaire: string, ids: strin
     )
     .bind(proprietaire, JSON.stringify(ids))
     .first<{ nom: string }>();
-  if (reserve) throw refus.interdit(`${reserve.nom} n'accepte d'être ajouté que par ses contacts. Invitez cette personne avec le lien du groupe.`);
+  if (reserve) throw new Refus(
+      403,
+      "interdit",
+      `${reserve.nom} n'accepte d'être ajouté que par ses contacts. Invitez cette personne avec le lien du groupe.`,
+      "membre_reserve",
+      { nom: reserve.nom },
+    );
 }
 
 async function exigerGroupe(c: Context<AppEnv>, admin = false): Promise<Groupe> {
   const groupe = await groupePour(c.env.DB, c.req.param("id")!, c.get("session").utilisateur_id);
-  if (!groupe || !groupe.moiMembre) throw refus.introuvable("Groupe introuvable.");
-  if (admin && !groupe.moiAdmin) throw refus.interdit("Seuls les administrateurs du groupe peuvent faire cela.");
+  if (!groupe || !groupe.moiMembre) throw refus.introuvable("Groupe introuvable.", "groupe_introuvable");
+  if (admin && !groupe.moiAdmin) throw refus.interdit("Seuls les administrateurs du groupe peuvent faire cela.", "admin_requis");
   return groupe;
 }
 
@@ -71,8 +77,8 @@ groupes.post("/", async (c) => {
   const moi = c.get("session").utilisateur_id;
   await limiter(c, `groupe:${moi}`, 20, 60 * MINUTE);
   const invites = [...new Set(membres)].filter((id) => id !== moi);
-  if (invites.length === 0) throw refus.requete("Choisissez au moins une personne.");
-  if (invites.length + 1 > LIMITES_GROUPE.membres) throw refus.requete(`${LIMITES_GROUPE.membres} membres au maximum.`);
+  if (invites.length === 0) throw refus.requete("Choisissez au moins une personne.", "membres_requis");
+  if (invites.length + 1 > LIMITES_GROUPE.membres) throw refus.requete(`${LIMITES_GROUPE.membres} membres au maximum.`, "membres_max", { maximum: LIMITES_GROUPE.membres });
   await verifierContacts(c.env.DB, moi, invites);
 
   const id = crypto.randomUUID();
@@ -114,8 +120,8 @@ groupes.post("/:id/membres", async (c) => {
   const moi = c.get("session").utilisateur_id;
   const presents = new Set(groupe.membres.map((m) => m.id));
   const nouveaux = [...new Set(membres)].filter((id) => !presents.has(id));
-  if (nouveaux.length === 0) throw refus.requete("Ces personnes font déjà partie du groupe.");
-  if (presents.size + nouveaux.length > LIMITES_GROUPE.membres) throw refus.requete(`${LIMITES_GROUPE.membres} membres au maximum.`);
+  if (nouveaux.length === 0) throw refus.requete("Ces personnes font déjà partie du groupe.", "membres_deja_presents");
+  if (presents.size + nouveaux.length > LIMITES_GROUPE.membres) throw refus.requete(`${LIMITES_GROUPE.membres} membres au maximum.`, "membres_max", { maximum: LIMITES_GROUPE.membres });
   await verifierContacts(c.env.DB, moi, nouveaux);
   const maintenant = c.get("deps").maintenant();
   await c.env.DB.prepare(
@@ -132,7 +138,7 @@ groupes.delete("/:id/membres/:membre", async (c) => {
   const cible = c.req.param("membre");
   const depart = cible === moi;
   const groupe = await exigerGroupe(c, !depart);
-  if (!groupe.membres.some((m) => m.id === cible)) throw refus.introuvable("Cette personne ne fait pas partie du groupe.");
+  if (!groupe.membres.some((m) => m.id === cible)) throw refus.introuvable("Cette personne ne fait pas partie du groupe.", "membre_absent");
   const maintenant = c.get("deps").maintenant();
   await c.env.DB.prepare("DELETE FROM membres WHERE groupe_id = ?1 AND utilisateur_id = ?2").bind(groupe.id, cible).run();
   const restants = (await membresDe(c.env.DB, groupe.id)).map((m) => m.id);
@@ -155,7 +161,7 @@ groupes.delete("/:id/membres/:membre", async (c) => {
 groupes.post("/:id/admins/:membre", async (c) => {
   const groupe = await exigerGroupe(c, true);
   const cible = c.req.param("membre");
-  if (!groupe.membres.some((m) => m.id === cible)) throw refus.introuvable("Cette personne ne fait pas partie du groupe.");
+  if (!groupe.membres.some((m) => m.id === cible)) throw refus.introuvable("Cette personne ne fait pas partie du groupe.", "membre_absent");
   await c.env.DB.prepare("UPDATE membres SET role = 'admin' WHERE groupe_id = ?1 AND utilisateur_id = ?2").bind(groupe.id, cible).run();
   return c.json(await groupePour(c.env.DB, groupe.id, c.get("session").utilisateur_id));
 });
@@ -188,7 +194,7 @@ groupes.get("/:id/photo", async (c) => {
   const ligne = await c.env.DB.prepare(`SELECT version, type, ${colonne} AS image FROM photos_groupes WHERE groupe_id = ?1`)
     .bind(c.req.param("id"))
     .first<{ version: string; type: string; image: number[] | ArrayBuffer }>();
-  if (!ligne) throw refus.introuvable("Photo introuvable.");
+  if (!ligne) throw refus.introuvable("Photo introuvable.", "photo_introuvable");
   const etiquette = `"${ligne.version}-${colonne}"`;
   const enTetes = {
     "Content-Type": ligne.type,

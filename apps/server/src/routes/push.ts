@@ -34,7 +34,7 @@ push.post("/", async (c) => {
   const a = await corpsJson(c, schemaAbonnementPush);
   const session = c.get("session");
   await limiter(c, `push:${session.utilisateur_id}`, 30, 60 * MINUTE);
-  if (!serviceAutorise(a.endpoint)) throw refus.requete("Service de notification non pris en charge.");
+  if (!serviceAutorise(a.endpoint)) throw refus.requete("Service de notification non pris en charge.", "service_push_inconnu");
   await c.env.DB.prepare(
     `INSERT INTO abonnements_push (endpoint, session_id, utilisateur_id, p256dh, auth, cree_le)
      VALUES (?1, ?2, ?3, ?4, ?5, ?6)

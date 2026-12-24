@@ -20,7 +20,7 @@ export const exigerSession = createMiddleware<AppEnv>(async (c, next) => {
   // Un cookie part avec toute requête vers le site, même lancée depuis une
   // autre page : celles qui modifient quelque chose doivent venir d'UniChat.
   if (!porteur && !LECTURE.has(c.req.method) && c.req.header("Origin") !== new URL(c.req.url).origin) {
-    throw refus.interdit("Requête refusée : elle ne vient pas d'UniChat.");
+    throw refus.interdit("Requête refusée : elle ne vient pas d'UniChat.", "origine_refusee");
   }
 
   const resultat = await verifierSession(c.env.DB, jeton, c.get("deps").maintenant());

@@ -12,7 +12,7 @@ import { demanderCode, ErreurMess, verifierCode, type ConfigMess } from "./mess"
 
 export function configurationMess(env: Bindings): ConfigMess {
   if (!env.MESS_URL || !env.MESS_CLE) {
-    throw new Refus(503, "sms_indisponible", "La vérification par SMS n'est pas encore configurée sur ce serveur.");
+    throw new Refus(503, "sms_indisponible", "La vérification par SMS n'est pas encore configurée sur ce serveur.", "sms_non_configure");
   }
   return { url: env.MESS_URL, cle: env.MESS_CLE };
 }
@@ -28,8 +28,8 @@ function traduire(e: unknown): never {
   if (!(e instanceof ErreurMess)) throw e;
   // La cause exacte va au journal du Worker ; la personne reçoit un message simple.
   console.warn("Mess a refusé :", e.statut, e.code, e.message);
-  if (e.statut === 429) throw new Refus(429, "trop_de_demandes", "Trop de codes demandés pour ce numéro. Réessayez dans quelques minutes.");
-  if (e.code === "numero") throw refus.requete("Ce numéro ne peut pas recevoir de SMS : il faut un mobile malgache.");
+  if (e.statut === 429) throw new Refus(429, "trop_de_demandes", "Trop de codes demandés pour ce numéro. Réessayez dans quelques minutes.", "trop_de_codes");
+  if (e.code === "numero") throw refus.requete("Ce numéro ne peut pas recevoir de SMS : il faut un mobile malgache.", "numero_sans_sms");
   throw new Refus(503, "sms_indisponible", "L'envoi de SMS est momentanément indisponible. Réessayez plus tard.");
 }
 
@@ -79,7 +79,7 @@ export async function demanderVerification(
 ): Promise<void> {
   configurationMess(env);
   const actuel = await env.DB.prepare("SELECT telephone FROM utilisateurs WHERE id = ?1").bind(utilisateurId).first<{ telephone: string | null }>();
-  if (actuel?.telephone === numero) throw refus.requete(`Le ${afficherTelephone(numero)} est déjà votre numéro.`);
+  if (actuel?.telephone === numero) throw refus.requete(`Le ${afficherTelephone(numero)} est déjà votre numéro.`, "numero_deja_le_votre");
   await exigerNumeroLibre(env.DB, numero, utilisateurId);
   await demander(env, recuperer, utilisateurId, numero, maintenant, false);
 }
@@ -90,11 +90,11 @@ async function exigerPlaceSecondaire(db: D1Database, utilisateurId: string, nume
     .prepare("SELECT utilisateur_id FROM telephones_comptes WHERE numero = ?1")
     .bind(numero)
     .first<{ utilisateur_id: string }>();
-  if (proprietaire?.utilisateur_id === utilisateurId) throw refus.requete(`Le ${afficherTelephone(numero)} est déjà un numéro de votre compte.`);
-  if (proprietaire) throw refus.conflit("Ce numéro est déjà rattaché à un autre compte UniChat.");
+  if (proprietaire?.utilisateur_id === utilisateurId) throw refus.requete(`Le ${afficherTelephone(numero)} est déjà un numéro de votre compte.`, "numero_deja_au_compte");
+  if (proprietaire) throw refus.conflit("Ce numéro est déjà rattaché à un autre compte UniChat.", "numero_autre_compte");
   const mes = await numerosDe(db, utilisateurId);
-  if (mes.length === 0) throw refus.requete("Ajoutez d'abord votre numéro principal.");
-  if (mes.length >= MAX_NUMEROS) throw refus.requete("Votre compte a déjà deux numéros. Retirez-en un avant d'en ajouter un autre.");
+  if (mes.length === 0) throw refus.requete("Ajoutez d'abord votre numéro principal.", "numero_principal_requis");
+  if (mes.length >= MAX_NUMEROS) throw refus.requete("Votre compte a déjà deux numéros. Retirez-en un avant d'en ajouter un autre.", "numeros_max");
 }
 
 export async function demanderVerificationSecondaire(
@@ -115,6 +115,12 @@ const RAISONS = {
   deja_utilise: "Ce code a déjà servi. Demandez-en un nouveau.",
 } as const;
 
+const CODES_RAISONS: Record<keyof typeof RAISONS, string> = {
+  expire: "code_sms_expire",
+  trop_d_essais: "code_sms_bloque",
+  deja_utilise: "code_sms_deja_utilise",
+};
+
 /** Vérifie le code de la demande en cours (principale ou secondaire) et rend son numéro. */
 async function verifierSaisie(
   env: Bindings,
@@ -130,16 +136,18 @@ async function verifierSaisie(
   )
     .bind(utilisateurId, maintenant, secondaire ? 1 : 0)
     .first<{ numero: string; demande_mess: string }>();
-  if (!v) throw refus.requete("Aucune vérification en cours, ou elle a expiré. Demandez un nouveau code.");
+  if (!v) throw refus.requete("Aucune vérification en cours, ou elle a expiré. Demandez un nouveau code.", "verification_expiree");
 
   const r = await verifierCode(versMess(env, recuperer), config, v.demande_mess, code).catch(traduire);
   if (!r.valide) {
     if (r.raison === "incorrect") {
       const reste = r.essaisRestants ?? 0;
-      throw refus.requete(`Code incorrect. ${reste > 0 ? `Encore ${reste} essai${reste > 1 ? "s" : ""}.` : "Demandez un nouveau code."}`);
+      throw refus.requete(`Code incorrect. ${reste > 0 ? `Encore ${reste} essai${reste > 1 ? "s" : ""}.` : "Demandez un nouveau code."}`, "code_sms_incorrect", {
+        essaisRestants: reste,
+      });
     }
     await env.DB.prepare("DELETE FROM verifications_telephone WHERE utilisateur_id = ?1").bind(utilisateurId).run();
-    throw refus.requete(RAISONS[r.raison]);
+    throw refus.requete(RAISONS[r.raison], CODES_RAISONS[r.raison]);
   }
   return v.numero;
 }
@@ -231,11 +239,11 @@ export async function ajouterTelephoneSecondaire(
       .bind(numero, utilisateurId, maintenant, MAX_NUMEROS - 1)
       .run();
   } catch (erreur) {
-    if (String(erreur).includes("UNIQUE")) throw refus.conflit("Ce numéro est déjà rattaché à un autre compte UniChat.");
+    if (String(erreur).includes("UNIQUE")) throw refus.conflit("Ce numéro est déjà rattaché à un autre compte UniChat.", "numero_autre_compte");
     throw erreur;
   }
   if (ajout.meta.changes === 0) {
-    throw refus.requete("Votre compte a déjà deux numéros, ou n'a pas encore de numéro principal.");
+    throw refus.requete("Votre compte a déjà deux numéros, ou n'a pas encore de numéro principal.", "numero_secondaire_impossible");
   }
   await db.prepare("DELETE FROM verifications_telephone WHERE utilisateur_id = ?1").bind(utilisateurId).run();
   await enregistrerEmpreinte(db, utilisateurId, numero);
@@ -249,7 +257,7 @@ export async function retirerTelephoneSecondaire(db: D1Database, utilisateurId: 
     .bind(numero, utilisateurId)
     .first<{ principal: number }>();
   if (!l) return false;
-  if (l.principal === 1) throw refus.requete("Le numéro principal ne se retire pas ici : il se remplace ou se retire depuis les réglages du numéro.");
+  if (l.principal === 1) throw refus.requete("Le numéro principal ne se retire pas ici : il se remplace ou se retire depuis les réglages du numéro.", "numero_principal_ici");
   await db.batch([
     db.prepare("DELETE FROM telephones_comptes WHERE numero = ?1 AND utilisateur_id = ?2").bind(numero, utilisateurId),
     db.prepare("DELETE FROM empreintes_telephone WHERE numero = ?1 AND utilisateur_id = ?2").bind(numero, utilisateurId),
@@ -268,7 +276,7 @@ async function exigerNumeroLibre(db: D1Database, numero: string, utilisateurId: 
     .bind(numero, utilisateurId)
     .first<{ google_sub: string }>();
   if (titulaire && compteTelephone(titulaire.google_sub)) {
-    throw refus.conflit("Ce numéro sert déjà à se connecter à un autre compte UniChat. Connectez-vous avec lui.");
+    throw refus.conflit("Ce numéro sert déjà à se connecter à un autre compte UniChat. Connectez-vous avec lui.", "numero_connexion_autre_compte");
   }
 }
 
@@ -300,15 +308,17 @@ export async function confirmerConnexion(env: Bindings, recuperer: typeof fetch,
   const d = await env.DB.prepare("SELECT numero, demande_mess FROM connexions_telephone WHERE id = ?1 AND expire_le > ?2")
     .bind(demande, maintenant)
     .first<{ numero: string; demande_mess: string }>();
-  if (!d) throw refus.requete("Cette demande a expiré. Demandez un nouveau code.");
+  if (!d) throw refus.requete("Cette demande a expiré. Demandez un nouveau code.", "demande_expiree");
   const r = await verifierCode(versMess(env, recuperer), config, d.demande_mess, code).catch(traduire);
   if (!r.valide) {
     if (r.raison === "incorrect") {
       const reste = r.essaisRestants ?? 0;
-      throw refus.requete(`Code incorrect. ${reste > 0 ? `Encore ${reste} essai${reste > 1 ? "s" : ""}.` : "Demandez un nouveau code."}`);
+      throw refus.requete(`Code incorrect. ${reste > 0 ? `Encore ${reste} essai${reste > 1 ? "s" : ""}.` : "Demandez un nouveau code."}`, "code_sms_incorrect", {
+        essaisRestants: reste,
+      });
     }
     await env.DB.prepare("DELETE FROM connexions_telephone WHERE id = ?1").bind(demande).run();
-    throw refus.requete(RAISONS[r.raison]);
+    throw refus.requete(RAISONS[r.raison], CODES_RAISONS[r.raison]);
   }
   // Usage unique : la demande disparaît avec la connexion.
   await env.DB.prepare("DELETE FROM connexions_telephone WHERE id = ?1").bind(demande).run();
@@ -322,7 +332,7 @@ export async function retirerTelephone(db: D1Database, utilisateurId: string): P
     .bind(utilisateurId)
     .first<{ google_sub: string; telephone: string | null }>();
   if (u && compteTelephone(u.google_sub)) {
-    throw refus.requete("Ce numéro sert à vous connecter : il ne peut pas être retiré. Vous pouvez le remplacer par un autre.");
+    throw refus.requete("Ce numéro sert à vous connecter : il ne peut pas être retiré. Vous pouvez le remplacer par un autre.", "numero_connexion_non_retirable");
   }
   if (!u?.telephone) {
     await db.prepare("DELETE FROM verifications_telephone WHERE utilisateur_id = ?1").bind(utilisateurId).run();

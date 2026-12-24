@@ -88,5 +88,12 @@ export interface EvenementSecurite {
 /** Réponse d'erreur de l'API : un code stable pour le programme, un message pour la personne. */
 export interface ErreurApiCorps {
   erreur: string;
+  /**
+   * Code précis du refus (numero_invalide, code_sms_incorrect…), pour qu'une
+   * application dans une autre langue traduise le message. Absent des
+   * réponses d'un serveur plus ancien ; vaut `erreur` quand rien de plus
+   * précis n'existe.
+   */
+  code?: string;
   message: string;
 }

@@ -36,7 +36,7 @@ appareils.delete("/:id", async (c) => {
   )
     .bind(c.req.param("id"), session.utilisateur_id)
     .first<LigneSession>();
-  if (!cible) throw refus.introuvable("Cet appareil n'est plus connecté.");
+  if (!cible) throw refus.introuvable("Cet appareil n'est plus connecté.", "appareil_deconnecte");
   const estActuelle = cible.id === session.id;
   await revoquer(c.env.DB, cible, estActuelle ? "deconnexion" : "revoquee", c.get("deps").maintenant());
   await fermerConnexions(c.env, session.utilisateur_id, [cible.id]);

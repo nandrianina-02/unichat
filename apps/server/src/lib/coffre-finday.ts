@@ -94,7 +94,7 @@ export async function etatCoffre(db: D1Database, utilisateurId: string): Promise
  */
 export async function deposerCoffre(db: D1Database, cles: ClesServeur, utilisateurId: string, cle: string, code: string, maintenant: number): Promise<EtatCoffreFinday> {
   const octets = depuisBase64(cle);
-  if (!octets || octets.length !== 32) throw new Refus(400, "requete_invalide", "Clé de restauration invalide.");
+  if (!octets || octets.length !== 32) throw new Refus(400, "requete_invalide", "Clé de restauration invalide.", "cle_coffre_invalide");
   const nonce = crypto.getRandomValues(new Uint8Array(12));
   const chiffre = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, additionalData: associe(utilisateurId) }, cles.chiffrement, octets));
   const scelle = new Uint8Array(nonce.length + chiffre.length);
@@ -124,7 +124,7 @@ export type OuvertureCoffre = { ok: true; cle: string } | { ok: false; essaisRes
  */
 export async function ouvrirCoffre(db: D1Database, cles: ClesServeur, utilisateurId: string, code: string, maintenant: number): Promise<OuvertureCoffre> {
   const l = await lire(db, utilisateurId);
-  if (!l) throw new Refus(404, "introuvable", "Aucune clé de restauration n'est enregistrée pour ce compte.");
+  if (!l) throw new Refus(404, "introuvable", "Aucune clé de restauration n'est enregistrée pour ce compte.", "coffre_absent");
   if (detruit(l) || !l.sel || !l.verificateur) throw coffreDetruit();
   const sel = depuisBase64(l.sel);
   const attendu = depuisBase64(l.verificateur);

@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { publicationFinday } from "./routes/publication-finday";
 import { plantagesFinday } from "./routes/plantages-finday";
 import { secureHeaders } from "hono/secure-headers";
-import { Refus } from "./lib/erreurs";
+import { Refus, corpsRefus } from "./lib/erreurs";
 import { contacts, decouverte, personnes, recherche } from "./routes/annuaire";
 import { admin } from "./routes/admin";
 import { apercu } from "./routes/apercu";
@@ -78,11 +78,11 @@ export function creerApp(remplacements: Partial<Dependances> = {}) {
     ]);
   });
 
-  app.notFound((c) => c.json({ erreur: "introuvable", message: "Adresse inconnue." }, 404));
+  app.notFound((c) => c.json({ erreur: "introuvable", code: "adresse_inconnue", message: "Adresse inconnue." }, 404));
   app.onError((erreur, c) => {
-    if (erreur instanceof Refus) return c.json({ erreur: erreur.code, message: erreur.message }, erreur.statut);
+    if (erreur instanceof Refus) return c.json(corpsRefus(erreur), erreur.statut);
     console.error("erreur non prévue", erreur);
-    return c.json({ erreur: "interne", message: "Une erreur est survenue. Réessayez dans un instant." }, 500);
+    return c.json({ erreur: "interne", code: "interne", message: "Une erreur est survenue. Réessayez dans un instant." }, 500);
   });
   return app;
 }
