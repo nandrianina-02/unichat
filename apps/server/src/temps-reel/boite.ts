@@ -33,6 +33,8 @@ export interface Attache {
   expire: number;
   /** Connexion « Finday seul » (docs/FINDAY.md §15) : avis Finday uniquement. */
   finday?: boolean;
+  /** Ouverture de la connexion (ms) : tient lieu de dernier signe tant qu'aucun maintien n'est arrivé. */
+  ouvert?: number;
 }
 
 /** Étiquette des connexions « Finday seul », pour les retrouver sans relire chaque attache. */
@@ -64,6 +66,13 @@ const ACCUSES_PAR_PASSAGE = 40;
 /** Blocages gardés en mémoire, pour la même raison que les membres. */
 const DUREE_CACHE_BLOCAGES = 10 * 1000;
 const AUCUN_BLOCAGE = { jeBloque: false, ilBloque: false };
+/**
+ * Tous les clients envoient un maintien toutes les 25 s (une minute au plus pour
+ * un onglet en arrière-plan). Une connexion muette au-delà est tenue pour morte :
+ * téléphone passé sur un autre réseau, ordinateur en veille. Le serveur n'en voit
+ * souvent jamais la fermeture, et le compte restait « en ligne » indéfiniment.
+ */
+const SILENCE_MAX = 90 * 1000;
 
 function conversationDe(e: NouvelleEntree): string {
   if (e.type === "message") return e.message.conversation;
@@ -127,6 +136,7 @@ export class Boite extends DurableObject<Bindings> {
       sessionId: requete.headers.get("X-UniChat-Session") ?? "",
       utilisateurId: requete.headers.get("X-UniChat-Utilisateur") ?? "",
       expire: Number(requete.headers.get("X-UniChat-Expire") ?? "0"),
+      ouvert: Date.now(),
     };
     if (!attache.sessionId || !attache.utilisateurId) return new Response("Session absente.", { status: 400 });
     // Page Finday : elle ne lit que les avis de synchronisation. Elle ne doit ni retenir le journal
@@ -187,7 +197,8 @@ export class Boite extends DurableObject<Bindings> {
    */
   private apresFermeture(ws: WebSocket): void {
     if ((ws.deserializeAttachment() as Attache | null)?.finday) return;
-    if (this.connexionsPleines().every((autre) => autre === ws)) this.noterVu(Date.now());
+    const maintenant = Date.now();
+    if (this.connexionsPleines().every((autre) => autre === ws || !this.vivante(autre, maintenant))) this.noterVu(maintenant);
   }
 
   private async traiter(ws: WebSocket, attache: Attache, m: MessageClient): Promise<void> {
@@ -667,9 +678,30 @@ export class Boite extends DurableObject<Bindings> {
   }
 
   async presence(): Promise<{ enLigne: boolean; vuLe: number | null }> {
-    const enLigne = this.connexionsPleines().length > 0;
+    const maintenant = Date.now();
+    const connexions = this.connexionsPleines();
+    const enLigne = connexions.some((ws) => this.vivante(ws, maintenant));
     const vu = this.sql.exec<{ valeur: string }>("SELECT valeur FROM etat WHERE cle = 'vu_le'").toArray()[0];
-    return { enLigne, vuLe: vu ? Number(vu.valeur) : null };
+    let vuLe = vu ? Number(vu.valeur) : null;
+    // Connexions mortes sans fermeture vue : leur dernier maintien dit quand l'appareil était là.
+    if (!enLigne) for (const ws of connexions) vuLe = Math.max(vuLe ?? 0, this.dernierSigne(ws));
+    return { enLigne, vuLe: vuLe || null };
+  }
+
+  /** Dernier signe de vie d'une connexion : son dernier maintien, ou son ouverture. */
+  private dernierSigne(ws: WebSocket): number {
+    let maintien = 0;
+    try {
+      maintien = this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? 0;
+    } catch {
+      // Indisponible : l'ouverture seule sert de repère.
+    }
+    const ouvert = (ws.deserializeAttachment() as Attache | null)?.ouvert ?? 0;
+    return Math.max(maintien, ouvert);
+  }
+
+  private vivante(ws: WebSocket, maintenant: number): boolean {
+    return maintenant - this.dernierSigne(ws) < SILENCE_MAX;
   }
 
   /**
