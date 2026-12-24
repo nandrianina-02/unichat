@@ -469,8 +469,12 @@ interface Surcouche {
 /** Après une réussite, le temps que la passe du téléphone remplace l'effet affiché. */
 const DUREE_SURCOUCHE = 90_000;
 const INTERVALLE_PING = 25_000;
+/** Au retour de l'onglet ou du réseau, un maintien sans réponse dans ce délai signe une connexion morte. */
+const DELAI_SONDE = 5_000;
 /** Avis rapprochés (une passe dépose l'index puis un bloc de messages) : une seule relecture. */
 const REGROUPEMENT_AVIS = 300;
+/** Résultats de commande gardés : un avis arrivé avant que le suivi ne s'abonne n'est pas perdu. */
+const DUREE_RESULTATS = 2 * 60_000;
 
 export class DepotFinday {
   private readonly cle: Promise<Uint8Array>;
@@ -489,6 +493,12 @@ export class DepotFinday {
   private minuteriePing: ReturnType<typeof setInterval> | undefined;
   private minuterieReconnexion: ReturnType<typeof setTimeout> | undefined;
   private minuterieAvis: ReturnType<typeof setTimeout> | undefined;
+  private minuterieSonde: ReturnType<typeof setTimeout> | undefined;
+  /** Dernière trame reçue (réponse au maintien comprise), en ms depuis le chargement de la page. */
+  private dernierSigne = 0;
+  /** Le serveur a fermé la session : ni reconnexion ni sonde, la page le dira par ses appels à l'API. */
+  private sessionFermee = false;
+  private readonly resultatsRecents = new Map<string, { etat: "faite" | "echec"; motif?: MotifEchecFinday; le: number }>();
   private typesEnAttente = new Set<TypeSyncFinday | "local">();
   /** Connexion temps réel ouverte : la relecture de secours peut s'espacer. */
   connecte = false;
@@ -503,18 +513,67 @@ export class DepotFinday {
   demarrer(): void {
     if (!this.arrete) return;
     this.arrete = false;
+    this.sessionFermee = false;
+    document.addEventListener("visibilitychange", this.surRetour);
+    window.addEventListener("online", this.surRetour);
+    window.addEventListener("pageshow", this.surRetour);
     this.connecter();
   }
 
   arreter(): void {
     this.arrete = true;
+    document.removeEventListener("visibilitychange", this.surRetour);
+    window.removeEventListener("online", this.surRetour);
+    window.removeEventListener("pageshow", this.surRetour);
     clearTimeout(this.minuterieReconnexion);
     clearInterval(this.minuteriePing);
+    // Remises à undefined : signaler() et surRetour() s'en servent pour savoir si une attente court.
+    // Laissée définie, la minuterie des avis bloquait toute relecture après un arrêt puis une reprise.
     clearTimeout(this.minuterieAvis);
+    this.minuterieAvis = undefined;
+    this.typesEnAttente = new Set();
+    clearTimeout(this.minuterieSonde);
+    this.minuterieSonde = undefined;
     const ws = this.ws;
     this.ws = null;
     ws?.close();
     this.majConnexion(false);
+  }
+
+  /**
+   * Onglet revenu au premier plan, réseau retrouvé, page restaurée : une mise en
+   * veille ou un changement de réseau laisse souvent une connexion à demi fermée,
+   * que le navigateur ne signale qu'au bout de plusieurs minutes. Sans connexion,
+   * on rouvre tout de suite au lieu d'attendre la fin du délai croissant ; avec
+   * une connexion, un maintien doit recevoir sa réponse sous peu.
+   */
+  private surRetour = () => {
+    if (this.arrete || this.sessionFermee || document.hidden) return;
+    const ws = this.ws;
+    if (!ws) {
+      clearTimeout(this.minuterieReconnexion);
+      this.tentative = 0;
+      this.connecter();
+      return;
+    }
+    if (ws.readyState !== WebSocket.OPEN || this.minuterieSonde !== undefined) return;
+    const envoi = performance.now();
+    ws.send('{"t":"ping"}');
+    this.minuterieSonde = setTimeout(() => {
+      this.minuterieSonde = undefined;
+      if (this.ws === ws && this.dernierSigne < envoi) this.abandonner(ws);
+    }, DELAI_SONDE);
+  };
+
+  /** Connexion tenue pour morte : elle est lâchée sans attendre son « close », qui peut tarder des minutes. */
+  private abandonner(ws: WebSocket): void {
+    if (this.ws !== ws) return;
+    try {
+      ws.close();
+    } catch {
+      // Déjà fermée.
+    }
+    this.perdue(ws, 1006);
   }
 
   /** Abonnement aux changements ; rend la fonction de désabonnement. */
@@ -528,8 +587,10 @@ export class DepotFinday {
     return () => this.ecouteursConnexion.delete(rappel);
   }
 
-  /** Résultat d'une commande dès que le téléphone l'a rapporté. */
+  /** Résultat d'une commande dès que le téléphone l'a rapporté, même s'il est arrivé juste avant l'abonnement. */
   ecouterCommande(id: string, rappel: (etat: "faite" | "echec", motif?: MotifEchecFinday) => void): () => void {
+    const connu = this.resultatsRecents.get(id);
+    if (connu) queueMicrotask(() => rappel(connu.etat, connu.motif));
     const liste = this.ecouteursCommandes.get(id) ?? new Set();
     liste.add(rappel);
     this.ecouteursCommandes.set(id, liste);
@@ -540,18 +601,35 @@ export class DepotFinday {
   }
 
   private connecter(): void {
-    if (this.arrete) return;
+    // Une connexion déjà ouverte ou en cours d'ouverture : une seconde resterait orpheline.
+    if (this.arrete || (this.ws && this.ws.readyState <= WebSocket.OPEN)) return;
     const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/temps-reel?finday=1`);
     this.ws = ws;
     ws.onopen = () => {
+      if (this.ws !== ws) return;
       this.tentative = 0;
+      this.dernierSigne = performance.now();
       this.majConnexion(true);
       clearInterval(this.minuteriePing);
-      this.minuteriePing = setInterval(() => ws.readyState === WebSocket.OPEN && ws.send('{"t":"ping"}'), INTERVALLE_PING);
+      let pingLe = 0;
+      this.minuteriePing = setInterval(() => {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        // Aucune trame depuis le maintien précédent, pas même sa réponse : la connexion est morte
+        // sans que le navigateur l'ait vu. Mesuré d'un maintien à l'autre, et non sur une durée fixe :
+        // un onglet en arrière-plan espace ses minuteries jusqu'à une minute.
+        if (pingLe > 0 && this.dernierSigne < pingLe) {
+          this.abandonner(ws);
+          return;
+        }
+        pingLe = performance.now();
+        ws.send('{"t":"ping"}');
+      }, INTERVALLE_PING);
       // Des avis ont pu être perdus pendant la coupure : tout est relu une fois.
       this.signaler(["sms", "appels", "contacts", "photos", "appareil"]);
     };
     ws.onmessage = (e) => {
+      if (this.ws !== ws) return;
+      this.dernierSigne = performance.now();
       let m: MessageServeur;
       try {
         m = JSON.parse(String(e.data)) as MessageServeur;
@@ -560,17 +638,24 @@ export class DepotFinday {
       }
       this.recevoir(m);
     };
-    ws.onclose = (e) => {
-      if (this.ws !== ws) return;
-      this.ws = null;
-      clearInterval(this.minuteriePing);
-      this.majConnexion(false);
-      // Session fermée : les appels de l'API le diront à la page, inutile d'insister.
-      if (this.arrete || e.code === FERMETURE_SESSION) return;
-      const delai = Math.min(30_000, 1000 * 2 ** this.tentative) + Math.random() * 500;
-      this.tentative += 1;
-      this.minuterieReconnexion = setTimeout(() => this.connecter(), delai);
-    };
+    ws.onclose = (e) => this.perdue(ws, e.code);
+  }
+
+  /** Connexion fermée ou abandonnée : on la rouvre avec un délai croissant, sauf session fermée. */
+  private perdue(ws: WebSocket, code: number): void {
+    if (this.ws !== ws) return;
+    this.ws = null;
+    clearInterval(this.minuteriePing);
+    clearTimeout(this.minuterieSonde);
+    this.minuterieSonde = undefined;
+    this.majConnexion(false);
+    // Session fermée : les appels de l'API le diront à la page, inutile d'insister.
+    if (code === FERMETURE_SESSION) this.sessionFermee = true;
+    if (this.arrete || this.sessionFermee) return;
+    const delai = Math.min(30_000, 1000 * 2 ** this.tentative) + Math.random() * 500;
+    this.tentative += 1;
+    clearTimeout(this.minuterieReconnexion);
+    this.minuterieReconnexion = setTimeout(() => this.connecter(), delai);
   }
 
   private recevoir(m: MessageServeur): void {
@@ -586,6 +671,9 @@ export class DepotFinday {
       this.signaler([m.type as TypeSyncFinday]);
     } else if (m.t === "finday_commande") {
       const motif = m.motif as MotifEchecFinday | undefined;
+      const maintenant = Date.now();
+      for (const [id, r] of this.resultatsRecents) if (maintenant - r.le > DUREE_RESULTATS) this.resultatsRecents.delete(id);
+      this.resultatsRecents.set(m.id, { etat: m.etat, ...(motif ? { motif } : {}), le: maintenant });
       for (const rappel of [...(this.ecouteursCommandes.get(m.id) ?? [])]) rappel(m.etat, motif);
     }
   }

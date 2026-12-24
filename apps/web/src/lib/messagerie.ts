@@ -95,6 +95,8 @@ const plusAvance = (a: EtatMessage | undefined, b: EtatMessage): EtatMessage =>
 
 const DUREE_ECRIT = 5000;
 const INTERVALLE_PING = 25_000;
+/** Au retour de l'onglet ou du réseau, un maintien sans réponse dans ce délai signe une connexion morte. */
+const DELAI_SONDE = 5_000;
 
 /**
  * Entrée prête à appliquer : les enveloppes chiffrées sont ouvertes (et
@@ -207,6 +209,9 @@ export class Messagerie {
   private minuterieReconnexion: ReturnType<typeof setTimeout> | null = null;
   private minuterieAccuse: ReturnType<typeof setTimeout> | null = null;
   private minuteriePing: ReturnType<typeof setInterval> | null = null;
+  private minuterieSonde: ReturnType<typeof setTimeout> | null = null;
+  /** Dernière trame reçue (réponse au maintien comprise), en ms depuis le chargement de la page. */
+  private dernierSigne = 0;
   private minuterieEphemeres: ReturnType<typeof setInterval> | null = null;
   private readonly auditeurs = new Set<() => void>();
   private readonly personnesDemandees = new Set<string>();
@@ -292,6 +297,7 @@ export class Messagerie {
       else void this.chargerPersonne(c.autre, true);
     }
     window.addEventListener("online", this.surRetourReseau);
+    document.addEventListener("visibilitychange", this.surRetourReseau);
     this.connecter();
     void activerPush();
   }
@@ -440,7 +446,8 @@ export class Messagerie {
   arreter(): void {
     this.arretee = true;
     window.removeEventListener("online", this.surRetourReseau);
-    for (const m of [this.minuterieReconnexion, this.minuterieAccuse]) if (m) clearTimeout(m);
+    document.removeEventListener("visibilitychange", this.surRetourReseau);
+    for (const m of [this.minuterieReconnexion, this.minuterieAccuse, this.minuterieSonde]) if (m) clearTimeout(m);
     if (this.minuteriePing) clearInterval(this.minuteriePing);
     if (this.minuterieEphemeres) clearInterval(this.minuterieEphemeres);
     this.ws?.close(1000);
@@ -449,48 +456,100 @@ export class Messagerie {
     if (!this.autonome) document.title = "UniChat";
   }
 
+  /**
+   * Réseau retrouvé ou onglet revenu au premier plan. Sans connexion, on rouvre
+   * sans attendre la fin du délai croissant. Avec une connexion, un maintien doit
+   * recevoir sa réponse sous peu : une mise en veille ou un changement de réseau
+   * laisse souvent une connexion à demi fermée, que le navigateur ne signale
+   * qu'au bout de plusieurs minutes, messages perdus de vue entre-temps.
+   */
   private surRetourReseau = () => {
-    if (!this.ws) {
+    if (this.arretee || document.hidden) return;
+    const ws = this.ws;
+    if (!ws) {
       this.tentative = 0;
       this.planifierReconnexion(0);
+      return;
     }
+    if (ws.readyState !== WebSocket.OPEN || this.minuterieSonde) return;
+    const envoi = performance.now();
+    ws.send('{"t":"ping"}');
+    this.minuterieSonde = setTimeout(() => {
+      this.minuterieSonde = null;
+      if (this.ws === ws && this.dernierSigne < envoi) this.abandonner(ws);
+    }, DELAI_SONDE);
   };
+
+  /** Connexion tenue pour morte : lâchée sans attendre son « close », qui peut tarder des minutes. */
+  private abandonner(ws: WebSocket): void {
+    if (this.ws !== ws) return;
+    try {
+      ws.close();
+    } catch {
+      // Déjà fermée.
+    }
+    this.perdue(ws, 1006);
+  }
 
   // --- Connexion --------------------------------------------------------------------
 
   private connecter(): void {
-    if (this.arretee) return;
+    // Une connexion déjà ouverte ou en cours d'ouverture : une seconde la doublerait (reprise du
+    // réseau pendant la vérification de session d'une reconnexion programmée), et resterait orpheline.
+    if (this.arretee || (this.ws && this.ws.readyState <= WebSocket.OPEN)) return;
     this.publier({ connexion: "connexion" });
     const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/temps-reel`);
     this.ws = ws;
     ws.onopen = () => {
+      if (this.ws !== ws) return;
       this.tentative = 0;
+      this.dernierSigne = performance.now();
       this.brut({ t: "bonjour", depuis: this.seq });
       if (this.minuteriePing) clearInterval(this.minuteriePing);
-      // Maintien de connexion : le serveur répond sans se réveiller.
-      this.minuteriePing = setInterval(() => ws.readyState === WebSocket.OPEN && ws.send('{"t":"ping"}'), INTERVALLE_PING);
+      // Maintien de connexion : le serveur répond sans se réveiller. Aucune trame depuis le maintien
+      // précédent, pas même sa réponse : la connexion est morte sans que le navigateur l'ait vu (veille,
+      // changement de réseau). Mesuré d'un maintien à l'autre, et non sur une durée fixe : un onglet en
+      // arrière-plan espace ses minuteries jusqu'à une minute.
+      let pingLe = 0;
+      this.minuteriePing = setInterval(() => {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        if (pingLe > 0 && this.dernierSigne < pingLe) {
+          this.abandonner(ws);
+          return;
+        }
+        pingLe = performance.now();
+        ws.send('{"t":"ping"}');
+      }, INTERVALLE_PING);
     };
     ws.onmessage = (e) => {
+      // Une connexion abandonnée ne doit plus rien appliquer : la suivante reprend au bon curseur.
+      if (this.ws !== ws) return;
+      this.dernierSigne = performance.now();
       try {
         void this.recevoir(JSON.parse(String(e.data)) as MessageServeur);
       } catch {
         // Message illisible : ignoré.
       }
     };
-    ws.onclose = (e) => {
-      if (this.ws !== ws) return;
-      this.ws = null;
-      if (this.minuteriePing) clearInterval(this.minuteriePing);
-      if (this.arretee) return;
-      this.publier({ connexion: "hors-ligne" });
-      if (e.code === FERMETURE_SESSION) {
-        this.surSessionFermee();
-        return;
-      }
-      const delai = Math.min(30_000, 1000 * 2 ** this.tentative) + Math.random() * 500;
-      this.tentative += 1;
-      this.planifierReconnexion(delai);
-    };
+    ws.onclose = (e) => this.perdue(ws, e.code);
+  }
+
+  /** Connexion fermée ou abandonnée : reconnexion avec un délai croissant, sauf session fermée. */
+  private perdue(ws: WebSocket, code: number): void {
+    if (this.ws !== ws) return;
+    this.ws = null;
+    if (this.minuteriePing) clearInterval(this.minuteriePing);
+    if (this.minuterieSonde) clearTimeout(this.minuterieSonde);
+    this.minuterieSonde = null;
+    if (this.arretee) return;
+    this.publier({ connexion: "hors-ligne" });
+    if (code === FERMETURE_SESSION) {
+      this.surSessionFermee();
+      return;
+    }
+    const delai = Math.min(30_000, 1000 * 2 ** this.tentative) + Math.random() * 500;
+    this.tentative += 1;
+    this.planifierReconnexion(delai);
   }
 
   private planifierReconnexion(delai: number): void {

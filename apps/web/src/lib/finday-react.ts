@@ -134,11 +134,19 @@ export function useDonneesFinday<T>(
       const local = changement.has("local") && (suivis.has("sms") || suivis.has("appels"));
       if (local || [...changement].some((t) => suivis.has(t))) lancer();
     });
+    // Connexion perdue : la relecture de secours reprend aussitôt son rythme court, sans attendre la fin
+    // des 2 min prévues quand la connexion était ouverte. À la reconnexion, tout est relu (DepotFinday).
+    const desabonnerConnexion = depot?.ecouterConnexion((connecte) => {
+      if (connecte || enCours || delai <= 0) return;
+      clearTimeout(minuterie);
+      minuterie = setTimeout(suite, attente());
+    });
     lancer();
     return () => {
       actif = false;
       clearTimeout(minuterie);
       desabonner?.();
+      desabonnerConnexion?.();
     };
   }, [cle, version, delai, sessionPerdue, depot, types]);
 
