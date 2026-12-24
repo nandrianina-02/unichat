@@ -834,6 +834,14 @@ secours ; l'avis `finday_commande` y met fin aussitôt.
   un regroupement ramené à 2 s.
 - Une passe ne relit en entier que les conversations qui ont changé depuis la
   précédente ; les blocs des autres sont repris tels quels.
+- Une passe qui échoue en route (réseau perdu, serveur indisponible) est
+  confiée au travail rapide, qui attend le réseau puis réessaie avec un délai
+  croissant (quatre reprises au plus) : le changement n'attend plus le suivant.
+- La messagerie temps réel de Finday coupe une connexion dont un maintien est
+  resté sans aucune trame jusqu'au suivant, et la sonde (réponse attendue en
+  5 s) à chaque réseau retrouvé et à chaque réveil Firebase reçu Finday
+  ouverte : une connexion à demi fermée ne fait plus perdre messages, appels ni
+  commandes.
 
 ### Champs ajoutés à l'index `sms/index`
 
